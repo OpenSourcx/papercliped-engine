@@ -53,6 +53,12 @@ Run installer lifecycle and write-path checks only on a disposable test node, or
 - VM creation should offer a CPU model that the host can run, or pick a compatible default. Add a regression check for hosts with and without AES. Treat the observed default-start failure as open.
 - Agent workflows are experimental. A responsive engine or a successful synthetic organization check does not establish that agents can run reliably or unattended.
 
+## Repository security follow-up
+
+Public feedback prompted a review of the CI and release workflows. Third-party actions are pinned to full upstream commit SHAs, checkout no longer leaves credentials in Git configuration, and build/test jobs no longer receive release-write or npm OIDC permission. GitHub publication and npm publication use separate jobs. Action updates can be proposed by Dependabot. These changes do not validate the reported scanner score or vulnerability count.
+
+GitHub reported that `main` was not protected when checked on November 30, 2026. Repository settings were not changed by this PR. Recommended next step: add a ruleset for `main` requiring a PR and the stable CI checks, blocking force pushes and deletion, with an agreed recovery path. Review exact scanner findings privately via the [security policy](../SECURITY.md), with the affected commit, scanner and details; don't file an unverified aggregate count as vulnerabilities.
+
 ## Record a result
 
 For each run, record date, release/version or commit, package channel, Proxmox version, bare metal vs. nested, single node vs. cluster, storage type, check, expected and actual behavior, and status (**pass**, **fail**, **blocked**, **not run**). Mark test limitations explicitly and link the relevant public issue for a non-sensitive failure when one exists. If a fix lands, retain the original outcome and record a new run against the fixed version.
