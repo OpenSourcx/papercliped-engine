@@ -4,6 +4,8 @@ ePaperclip is an open-source console that runs alongside Proxmox VE. Use it to m
 
 It also includes **Pin**, an optional assistant and automation interface, and organization and agent features powered by a pinned, unmodified release of the independent [Paperclip](https://github.com/paperclipai/paperclip) engine. The Proxmox sandbox provider runs managed agents in LXC containers; see [agent container setup](docs/ENGINE.md#agent-containers).
 
+> **In active development.** A version tag identifies a build; it is not a production-readiness claim. The console is available to try on a disposable test node. Agent workflows are experimental: don't rely on them for unattended or production work. See [verified results and known gaps](docs/validation/README.md).
+
 ## Start here
 
 | If you want to. | Go to |
