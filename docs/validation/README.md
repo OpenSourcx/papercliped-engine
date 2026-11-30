@@ -8,7 +8,7 @@ A read-only preflight identified Proxmox VE 9.2.27. ePaperclip was not installed
 
 ## Isolated nested Proxmox: 2026-11-30
 
-A fresh, single-node x86_64 guest booted Proxmox VE 9.2.2 using the official 9.2-1 installer image after its SHA-256 matched the vendor publication. The test used isolated networking and synthetic data. The native Proxmox API answered after boot. The ePaperclip APT archive signature was checked against the published key fingerprint, and APT fetched and unpacked v1.0.2 from the signed archive. Package configuration and application checks are tracked separately; this is not a clean bare-metal result.
+A fresh, single-node x86_64 guest booted Proxmox VE 9.2.2 using the official 9.2-1 installer image after its SHA-256 matched the vendor publication. The test used isolated networking and synthetic data. The native Proxmox API answered after boot. A clean signed APT install of ePaperclip **v1.0.2** completed after verification of the published archive key fingerprint and release checksum. The host service and pinned Paperclip engine **2026.1023.0** reported healthy. These are nested results, not a clean bare-metal result.
 
 ## Historical host observations
 
@@ -40,9 +40,9 @@ Run installer lifecycle and write-path checks only on a disposable test node, or
 
 | Area | Check | Current real-host status |
 | --- | --- | --- |
-| Installation | Verify the release signature, do a clean signed APT install, sign in and check the stock console is unaffected. Repeat npm or script entry points separately if covered. | Pending: nested target available; lifecycle not yet verified |
+| Installation | Verify signed APT, clean install and native Proxmox availability. | **Pass (nested):** clean v1.0.2 install, ePaperclip service, Paperclip status and stock Proxmox API. npm and shell installer entry points not run. |
 | Release lifecycle | Confirm backup, upgrade from a named version, verify health and test data, roll back, and verify data again; document reinstall separately. | Pending: nested target available; lifecycle not yet verified |
-| Console and access | Sign in with representative roles; check node summary, inventory, storage and backups. Verify permitted and denied actions match the roles configured for the test. | Not run in current check |
+| Console and access | Sign in with representative roles; check node summary, inventory, storage and backups. Verify permitted and denied actions match the roles configured for the test. | **Partial pass (nested, API):** verified TLS, console HTML, health and realm discovery, PAM login and session identity, host summary, machine options/storage discovery, node statistics, task and backup-job lists, logout and old-session revocation. The earlier host-summary failure did not reproduce in this VM. Browser rendering, role coverage and actual backup/restore not run. |
 | Nodes and guests | On disposable guests only, check supported VM/LXC operations and test backup/restore. Record storage type and topology. | Not run in current check |
 | Organizations and agent containers | Set up a test organization and unprivileged container template, run a harmless test task, check stop/restart behavior and cleanup. | Not run in current check |
 | Pin and automations | Check overview, preview and approval; use a harmless rule against a test guest. | Not run in current check |
