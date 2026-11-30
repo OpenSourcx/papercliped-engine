@@ -16,6 +16,20 @@ On an earlier Proxmox installation running ePaperclip **v1.0.2**, the Paperclip 
 
 For automated coverage see [CI](../../.github/workflows/ci.yml) and the [historical real-engine harness](../E2E.md), which drives the real console and engine against a **fake Proxmox**. Release notes and the [stable-v1 ledger](../STABLE-V1-LEDGER.md) give their own dated evidence. Do not combine these into a claim that a physical host passed.
 
+## Automated baseline: 2026-11-30
+
+Separate from Proxmox host results. Linux x86_64 development sandbox, Node 24.22.3, pnpm 10.28.0, source commit `131b13a47f3620e738878dc8db7fcea7194cecfe`.
+
+| Check | Observed result |
+| --- | --- |
+| Locked dependency install, workspace typecheck and build | Pass. |
+| Release and repository scripts | 28 passed on Linux. A Windows attempt did not pass (19 passed, 9 failed); its errors included Windows file paths and unavailable POSIX tools. |
+| Console tests | 663 passed. These are automated tests, not a live console sign-in or host verification. |
+| Remote worker provider | Typecheck and build passed; 5 tests passed. |
+| Proxmox sandbox provider | Typecheck and build passed; 112 tests passed, 5 skipped. One SSH integration suite could not initialize because the Linux sandbox denied network-interface enumeration. |
+| Worker installer simulation | 76 passed, 1 failed (packaged daemon capability reporting); requires a rerun outside this test environment. |
+| Proxmox API schema comparison | Blocked in this run: schema download returned HTTP 403. |
+
 ## Real-host test matrix
 
 Run installer lifecycle and write-path checks only on a disposable test node, or a disposable nested Proxmox installation clearly marked as nested. Use synthetic data, test accounts, and disposable guests; never experiment on someone else's live guests or cluster. Keep a tested recovery path and access to the stock Proxmox console.
