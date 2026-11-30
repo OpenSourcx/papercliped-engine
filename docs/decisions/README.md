@@ -37,11 +37,13 @@ Start from [the template](TEMPLATE.md).
 | [0002](0002-agents-md-canonical-claude-md-import.md) | AGENTS.md is canonical; CLAUDE.md imports it | proposed |
 | [0003](0003-keep-flat-docs-layout.md) | Keep the flat `docs/` layout | proposed |
 | [0004](0004-single-canonical-security-policy.md) | One canonical security policy, with a root pointer | proposed |
-| [0005](0005-model-routing-and-acp-terminology.md) | Model routing and ACP: name what exists | proposed |
+| [0005](0005-model-routing-and-acp-terminology.md) | Model routing and ACP: name what exists | **superseded** by 0010 |
 | [0006](0006-resource-group-is-the-canonical-term.md) | "Resource group" is the canonical term | proposed |
 | [0007](0007-release-acceptance-maps-onto-existing-matrix.md) | Release acceptance maps onto the existing matrix | proposed |
 | [0008](0008-codeowners-and-protections-proposed-only.md) | Code owners and branch protection are proposed, not applied | proposed |
 | [0009](0009-operator-override-and-proposed-decisions.md) | The operator override, and what a proposed decision is worth | proposed |
+| [0010](0010-model-orc-label-and-gate-sequencing.md) | "Model Orc" is the project label for completing and verifying model orchestration | proposed |
+| [0011](0011-dedicated-repository-map.md) | A dedicated, discoverable repository map | proposed |
 
-Every record is `proposed`. None has been approved by a maintainer, and nothing here should be cited as
-settled.
+Every live record is `proposed`: none has been approved by a maintainer, and nothing here should be cited as
+settled. One record (0005) is `superseded` and kept for the trail.

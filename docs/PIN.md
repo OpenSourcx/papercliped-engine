@@ -46,6 +46,32 @@ Limits: while nobody is signed in nothing is collected for them; on their next s
 
 ## Agent mode: what Pin can do, and what it asks first
 
+> **Contributor warning: this page and the security policy currently disagree. Read both before changing
+> anything about Pin's execution path.**
+>
+> **Verified current behaviour (this page, 2026-11-30).** Pin has real action tools, and three of the five
+> permission modes below execute actions **at once**: **Accept edits** (safe actions), **Auto** (everything
+> except what cannot be undone) and **Bypass permissions** (everything, "deletes included"). Every action
+> runs as the signed-in person, so Proxmox permissions still decide, and each run is audited.
+>
+> **Conflicting statement.** [SECURITY.md](SECURITY.md) lists, in its "What is enforced, and where" table,
+> that "Pin never changes anything itself: action tools only propose". Taken literally that describes a
+> pre-Agent-mode Pin and does not match the modes below.
+>
+> **Proposed requirement.** [MANIFESTO.md](../MANIFESTO.md#non-negotiable-principles) invariants 3 and 4 and
+> [AGENTS.md](../AGENTS.md#must) require explicit approval for consequential actions, bound to actor,
+> action, resource and parameters, and revalidated at execution — and no blanket host privilege for Pin.
+> Whether the modes below satisfy that, and whether the security policy's row is simply stale, is a
+> **maintainer decision: [M9](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**. It is the
+> highest-priority item on that list.
+>
+> Until it is resolved: **do not widen what Pin may do on its own, and do not reclassify a destructive
+> action, on the strength of either page.** Escalate instead — see
+> [AGENTS.md](../AGENTS.md#authority-and-conflict-handling). Also note
+> [SAFETY.md](SAFETY.md) records that the kill switch does not block Pin. Acceptance row
+> [`A09`](validation/ACCEPTANCE-PROCEDURES.md#a09-pin-gate-g4) carries the same unresolved expectation for
+> whoever tests it.
+
 In Agent mode Pin does the work, not just a checklist. It has real action tools, and each person chooses how much runs on its own (Pin's page, Agent mode, "What Pin may do on its own"; saved per person as `permission`):
 
 | Permission | What happens |

@@ -7,9 +7,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { checkAll, trackedFiles, stripCode } from "./docs-links.mjs";
 
-const root = resolve(new URL("..", import.meta.url).pathname);
+// fileURLToPath, not URL.pathname: on Windows the latter yields "/C:/...".
+const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (p) => readFileSync(resolve(root, p), "utf8");
 
 const ADR_STATUSES = ["proposed", "accepted", "superseded", "rejected"];
@@ -166,12 +168,14 @@ test("decision records: index matches disk, numbers are unique, statuses are in 
 
 test("release acceptance: the mandatory set is complete, with a status and subsumed IDs per row", () => {
   const acc = read("docs/validation/RELEASE-ACCEPTANCE.md");
-  const rows = [...acc.matchAll(/^\|\s*(A\d{2})\s*\|(.+)$/gm)];
+  // The ID cell links to the row's runnable procedure: "| [A01](ACCEPTANCE-PROCEDURES.md#...) | ..."
+  const rows = [...acc.matchAll(/^\|\s*\[(A\d{2})\]\(([^)]+)\)\s*\|(.+)$/gm)];
   const ids = rows.map((r) => r[1]);
   const expected = Array.from({ length: 15 }, (_, i) => `A${String(i + 1).padStart(2, "0")}`);
   assert.deepEqual(ids, expected, "A01..A15 must each appear exactly once, in order");
 
-  for (const [, id, rest] of rows) {
+  for (const [, id, href, rest] of rows) {
+    assert.match(href, /^ACCEPTANCE-PROCEDURES\.md#a\d{2}-/, `${id} must link to its own procedure section`);
     const cells = rest.split("|").map((c) => c.trim());
     assert.ok(cells.length >= 4, `${id} row has too few columns`);
     const status = cells[2];
@@ -183,11 +187,115 @@ test("release acceptance: the mandatory set is complete, with a status and subsu
   }
   assert.match(acc, /blocked mandatory row blocks the release/i, "the blocking rule must stay explicit");
   // Every PASS has to name the environment that produced it.
-  for (const [, id, rest] of rows) {
+  for (const [, id, , rest] of rows) {
     const status = rest.split("|").map((c) => c.trim())[2];
     if (/PASS/.test(status))
       assert.match(status, /\((unit|simulated|fake-Proxmox|nested|real-host)[^)]*\)/, `${id}: a PASS must name its environment class`);
   }
+});
+
+test("every acceptance row has a runnable procedure with the sections a tester needs", () => {
+  const proc = read("docs/validation/ACCEPTANCE-PROCEDURES.md");
+  const ids = [...proc.matchAll(/^##\s+(A\d{2})\b/gm)].map((m) => m[1]);
+  const expected = Array.from({ length: 15 }, (_, i) => `A${String(i + 1).padStart(2, "0")}`);
+  assert.deepEqual(ids, expected, "ACCEPTANCE-PROCEDURES.md must carry A01..A15 once each, in order");
+
+  // Split on the row headings and require the per-row sections in each block.
+  const blocks = proc.split(/^##\s+(?=A\d{2}\b)/m).slice(1);
+  assert.equal(blocks.length, 15);
+  for (const block of blocks) {
+    const id = block.slice(0, 3);
+    for (const [label, re] of [
+      ["prerequisites", /\*\*Prerequisites:\*\*/],
+      ["environment class", /\*\*Environment:\*\*/],
+      ["preconditions", /\*\*Preconditions:\*\*/],
+      ["expected outcome", /\*\*Expected/],
+      ["required evidence", /\*\*Evidence/],
+      ["failure conditions", /\*\*Failure conditions:\*\*/],
+      ["security boundary", /\*\*Security boundary:\*\*/],
+      ["preserved historical results", /\*\*Historical results \(preserved\):\*\*/],
+      ["explicit uncertainty", /\*\*Uncertainty/],
+    ])
+      assert.match(block, re, `${id} procedure is missing: ${label}`);
+    // Steps: every row except the one blocked on a scope decision must give concrete steps.
+    if (id !== "A13") assert.match(block, /\*\*Steps\*\*/, `${id} procedure is missing concrete steps`);
+  }
+
+  // Denial checks must be framed defensively, and must not become exploit instructions.
+  assert.match(proc, /What a denial check is, and is not/, "procedures must define what a denial check is");
+  assert.match(
+    proc,
+    /not mean attempting to break out of a container|never\s+exploit or escape reproduction|Do not write, run or publish escape or exploit procedures/i,
+    "procedures must rule out exploit and escape reproduction",
+  );
+  assert.match(proc, /own disposable fixtures/i, "procedures must require the tester's own disposable fixtures");
+  assert.match(proc, /How to score a run/, "procedures must state the scoring rules");
+  assert.match(proc, /exact scope and build/i, "procedures must require scoring only evidence for the exact scope and build");
+});
+
+test("the two prerequisite suites do not depend on each other", () => {
+  // An artificial A03 <-> A04 cycle would make each gate wait for the other. See ADR 0010.
+  const proc = read("docs/validation/ACCEPTANCE-PROCEDURES.md");
+  const block = (id) => {
+    const m = proc.split(/^##\s+(?=A\d{2}\b)/m).find((b) => b.startsWith(id));
+    assert.ok(m, `no procedure block for ${id}`);
+    return m.slice(0, m.indexOf("**Steps**") === -1 ? 1200 : m.indexOf("**Steps**"));
+  };
+  assert.match(block("A03"), /\*\*Not A04\*\*|Not A04/, "A03 must state it does not depend on A04");
+  assert.match(block("A04"), /\*\*Not A03\*\*|Not A03/, "A04 must state it does not depend on A03");
+  assert.match(proc, /No circular prerequisite/, "procedures must carry the acyclicity note");
+
+  const acc = read("docs/validation/RELEASE-ACCEPTANCE.md");
+  // Find the rows first and assert they exist, so this check can never pass vacuously.
+  const row = (id) => {
+    const line = acc.split("\n").find((l) => new RegExp(`^\\|\\s*\\[${id}\\]`).test(l));
+    assert.ok(line, `${id} row not found in RELEASE-ACCEPTANCE.md — the acyclicity check cannot run`);
+    return line;
+  };
+  assert.doesNotMatch(row("A03"), /prerequisite[^|]*A04/, "A03's prerequisites must not name A04");
+  assert.doesNotMatch(row("A04"), /prerequisite[^|]*A03/, "A04's prerequisites must not name A03");
+});
+
+test("the roadmap keeps the maintainer's intent for the two prerequisite gates", () => {
+  const r = read("docs/ROADMAP.md");
+  assert.match(r, /Model Orc/, "the roadmap must keep the Model Orc label");
+  assert.match(r, /not a component name and not a second orchestrator/i, "Model Orc must be framed as a label, not a new component");
+  assert.match(r, /Completion is not verification/i, "the roadmap must separate completion from verification");
+  assert.match(r, /Component qualification is not full lab acceptance/i, "the roadmap must separate component qualification from full lab acceptance");
+  assert.match(r, /ACP container setup and lifecycle/i, "ACP container setup and lifecycle must remain an explicit gate");
+  assert.match(r, /\*\*G1 and G2 both verified\.\*\*|G1 and G2 both verified/, "both gates must sit ahead of integrated remote testing");
+  assert.match(r, /do not depend on each other/i, "the roadmap must state the two gates are independent");
+});
+
+test("the repository map is discoverable and carries what a newcomer needs", () => {
+  const m = read("docs/REPOSITORY-MAP.md");
+  for (const [label, re] of [
+    ["current tree", /##\s*Current tree/],
+    ["component boundaries", /##\s*Component boundaries/],
+    ["ownership distinction", /functional owners versus GitHub handles|Functional ownership/i],
+    ["documentation migration map", /##\s*Documentation migration map/],
+  ])
+    assert.match(m, re, `repository map is missing: ${label}`);
+  // Functional ownership must not be presented as approval authority.
+  assert.match(m, /Handle unverified|handle is asserted/i, "the map must mark approval handles as unverified");
+  // It must be reachable from the documentation index.
+  assert.match(read("docs/README.md"), /REPOSITORY-MAP\.md/, "docs/README.md must link the repository map");
+});
+
+test("contributor warnings point at the contested documents rather than resolving them", () => {
+  for (const [file, decision] of [
+    ["docs/PIN.md", "M9"],
+    ["docs/ROUTER.md", "M11"],
+    ["docs/SECURITY.md", "M9"],
+  ]) {
+    const body = read(file);
+    assert.match(body, new RegExp(decision), `${file} must point at maintainer decision ${decision}`);
+    assert.match(body, /maintainer decision|Maintainer decision/i, `${file} must say the question is a maintainer decision`);
+  }
+  // The security policy must warn against publishing exploit detail, and record the reporting gap.
+  const sec = read("docs/SECURITY.md");
+  assert.match(sec, /Never include exploit detail/i, "the policy must warn against publishing exploit detail");
+  assert.match(sec, /no working private channel/i, "the policy must record that private reporting is disabled");
 });
 
 test("workflows keep least privilege and pin third-party actions to a full commit SHA", () => {

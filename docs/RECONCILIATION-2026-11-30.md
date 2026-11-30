@@ -110,6 +110,7 @@ Not caused by the package; found while reconciling.
 | N12 | **Ceph parity rows marked `done` conflict with the evidence pages.** `docs/PARITY.md` defines `done` as "usable end to end in the console against live Proxmox", while `docs/CLUSTER.md:121-124` says the real Ceph status and OSD-tree shapes have never been seen on real hardware | source vs verified | Verified in both | **Not changed.** Raised as **M14**. This is an honesty-invariant question, not a formatting one |
 | N13 | **The kill switch does not stop Pin.** `docs/SAFETY.md:25`: "Agents are paused … Pin and new organization setup are not blocked by it" | source | Verified | Noted. Bears on A09 and A12; no document addresses it when discussing widening Pin's autonomy |
 | N14 | **"Only the broker holds the Proxmox token" reads as broader than it is.** `docs/ARCHITECTURE.md:35` says Pin, ePaperclip and agents "cannot reach the hypervisor API directly", while `:119` and `docs/NODE.md:3` describe the host service calling `https://127.0.0.1:8006` as the signed-in user | source | Verified in both | Noted as a wording clarification, not a defect: the broker holds the *token*, the host service uses the *user's ticket*. Both statements are true; the prose does not distinguish them |
+| N15 | **Repository-root resolution is not portable in 12 release-critical scripts.** `new URL("../", import.meta.url).pathname` yields `/C:/...` on Windows, which `resolve()` cannot use. Affected: `scripts/package-release.mjs`, `sign-release.mjs`, `sign-worker-release.mjs`, `release-keygen.mjs`, `release-signing.test.mjs`, `build-update-feed.mjs`, `release-notes.mjs`, `gen-notices.mjs`, `engine-lock.mjs`, `parity.test.mjs` (two call sites), `live-engine/host-live.ts` | observed | `git grep 'import.meta.url).pathname' -- scripts` | **Not changed.** These are release-signing and packaging scripts; changing them in a governance PR is out of scope. The two scripts added here use `fileURLToPath` instead. Plausibly related to the Windows failure `docs/validation/README.md` records ("19 passed, 9 failed; its errors included Windows file paths"). Raised as **M15** |
 | N6 | Dependabot scope | observed | `.github/dependabot.yml` covers `github-actions` only. The repository has a pnpm workspace, two provider lockfiles (`plugins/proxmox-sandbox`, `plugins/remote-worker`) and `engine/package-lock.json`, none of which are watched; Dependabot **security** updates report `disabled` | Raised as M3 |
 
 ---
@@ -164,6 +165,7 @@ Nothing below was decided or applied here.
 | M12 | **Reconcile `docs/PROXMOX-SANDBOX.md`'s "does not restrict the containers' network" with the isolated bridge**, and document the supported way to permit one internal host | The first can be read as licence to widen egress; and an operator with a real need has no sanctioned path | N10 |
 | M13 | **Decide whether the stock console is "hidden" or "unchanged"**, and define what hidden would mean | `docs/VISION.md` and the manifesto disagree, and the difference is an invariant (independent recovery) | N11 |
 | M14 | **Re-grade or re-evidence the Ceph parity rows marked `done`** | `PARITY.md`'s definition of `done` is not met by the evidence `docs/CLUSTER.md` records | N12 |
+| M15 | **Decide whether to make the release scripts' repository-root resolution portable** | 12 release-critical scripts use `URL.pathname`, which breaks on Windows; may explain the recorded Windows script failures. Touching release signing and packaging needs maintainer sign-off | N15 |
 
 ---
 
@@ -182,7 +184,28 @@ independently verified before being recorded here; one (N9's missing enforcement
 question rather than a finding because it rests on an agent's negative search result that was not
 re-verified.
 
-## I. What this work did not do
+## I. Follow-up pass, 2026-11-30
+
+A maintainer review of the first two commits asked for six focused corrections. All were made on the same
+branch and draft PR. Three were defects in this work:
+
+| # | Defect | Resolution |
+|---|---|---|
+| F1 | **An artificial circular prerequisite.** `A03`'s prerequisite list named `A04`, while `A04`'s scenario said the environment "executes" — which, read as needing a real model, needs `A03`. Each gate would have waited for the other | **Removed, without weakening either.** `A04` is exercised with a stand-in harness, which is already this project's practice and on record (`C12`: "Only a stand-in `claude` program ran"; `C17`: "Agent CLI was a stand-in"); `A03` is exercised at the routing layer. Both still require their own real prerequisite. The fully integrated combination is `C12` at G3. See [the acyclicity note](validation/ACCEPTANCE-PROCEDURES.md#no-circular-prerequisite); a check asserts it and cannot pass vacuously |
+| F2 | **"Model Orc" was framed too strongly as naming nothing.** The observation was accurate; the inference discarded a deliberate roadmap item because its label did not match a directory name | **Corrected.** "Model Orc" is the project label for *completing and verifying* the model orchestration path — a roadmap item, not a second orchestrator. [ADR 0010](decisions/0010-model-orc-label-and-gate-sequencing.md) supersedes [ADR 0005](decisions/0005-model-routing-and-acp-terminology.md), which is kept with a forward link as the rules require. Completion is now distinguished from verification, ACP container setup/lifecycle remains an explicit prerequisite in its own right, both gates sit ahead of integrated testing, and component qualification is distinguished from full lab acceptance |
+| F3 | **Row `D1` was decided too narrowly.** The code map in `docs/README.md` answers "where do I start?"; it is not a repository map | **Revised.** [docs/REPOSITORY-MAP.md](REPOSITORY-MAP.md) created at a flat path with the current tree, component boundaries and state ownership, functional owners stated separately from unverified GitHub handles, and the migration map moved out of `docs/GOVERNANCE.md`. [ADR 0011](decisions/0011-dedicated-repository-map.md). No document was moved |
+
+The other three were additions rather than corrections: per-row runnable procedures for `A01`–`A15`
+([acceptance procedures](validation/ACCEPTANCE-PROCEDURES.md)); contributor warnings at the three places
+where a document contradicts the new policy ([PIN.md](PIN.md) → M9, [ROUTER.md](ROUTER.md) → M11,
+[SECURITY.md](SECURITY.md) → M9 and M2); and portability plus a sharper statement of what the checks are
+([governance § what these checks are, and are not](GOVERNANCE.md#what-these-checks-are-and-are-not)).
+
+The warnings state verified current behaviour against the proposed requirement and point at the maintainer
+decision. **They resolve nothing**, change no setting, and alter no enforcement claim — the contested rows
+and sections are left exactly as they were.
+
+## J. What this work did not do
 
 - No merge, no release, no tag, no publish.
 - No repository setting, protection, ruleset or security feature changed.

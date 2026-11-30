@@ -1,9 +1,15 @@
 # 0005. Model routing and ACP: name what exists
 
 - **Date:** 2026-11-30
-- **Status:** proposed
+- **Status:** superseded
 - **Approving maintainer:** _none yet_
-- **Supersedes / Superseded by:** _none_
+- **Supersedes / Superseded by:** **Superseded by [0010](0010-model-orc-label-and-gate-sequencing.md)**
+
+> **Superseded 2026-11-30.** The observations in this record are accurate and are carried forward. Its
+> framing was too strong: a maintainer has since made explicit that "Model Orc" is the project label for
+> completing and verifying the existing model orchestration path, not a proposed second orchestrator. Read
+> [ADR 0010](0010-model-orc-label-and-gate-sequencing.md) instead. This record is kept, not rewritten, as
+> the ADR rules require.
 
 ## Context
 

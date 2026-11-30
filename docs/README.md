@@ -5,10 +5,11 @@
 | Task | Start here |
 | --- | --- |
 | Install or operate a node | [Install](INSTALL.md), [user guide](USER-GUIDE.md), [CLI](CLI.md), [backup](BACKUP.md), [upgrades](UPGRADING.md) |
-| Understand the system | [Architecture](ARCHITECTURE.md), [engine integration and agent containers](ENGINE.md), [Proxmox sandbox provider](PROXMOX-SANDBOX.md) |
+| Understand the system | [Architecture](ARCHITECTURE.md), [repository map](REPOSITORY-MAP.md), [engine integration and agent containers](ENGINE.md), [Proxmox sandbox provider](PROXMOX-SANDBOX.md), [model Router](ROUTER.md) |
 | Understand exposure and permissions | [Security](SECURITY.md), [Integrated Access Control](ACCESS.md), [vault](VAULT.md), [access and identity](ACCESS-IDENTITY-LINK-CONTRACT.md) |
 | Use or work on features | [Machines](MACHINE.md), [cluster](CLUSTER.md), [disks](DISKS.md), [organizations](ORGS.md), [Pin and automations](PIN.md), [connectors](CONNECTORS.md), [workers](WORKER-FABRIC-GUIDE.md) |
 | Validate a change | [Contributor checks](../CONTRIBUTING.md), [end-to-end harness](E2E.md), [real-host report and test matrix](validation/README.md) |
+| Run an acceptance row | [Acceptance procedures](validation/ACCEPTANCE-PROCEDURES.md) and [the release gate](validation/RELEASE-ACCEPTANCE.md) |
 | Understand releases and planning | [Releasing](RELEASING.md), [updates](UPDATES.md), [changelog](../CHANGELOG.md), [roadmap](ROADMAP.md), [stable-v1 ledger](STABLE-V1-LEDGER.md) |
 | Know what the project promises, who decides, and what blocks a release | [Manifesto](../MANIFESTO.md), [governance](GOVERNANCE.md), [release acceptance](validation/RELEASE-ACCEPTANCE.md), [decision records](decisions/README.md) |
 | See how the governance set was reconciled, and where the documents still disagree | [Reconciliation](RECONCILIATION-2026-11-30.md), [comprehension exercises](validation/AGENT-COMPREHENSION-2026-11-30.md), [upstream practice review](UPSTREAM-PRACTICE-REVIEW.md) |
@@ -19,6 +20,9 @@ Dated handoffs, build plans, and earlier evidence preserve history. Use the guid
 Authority between these documents is defined once, in [AGENTS.md](../AGENTS.md#authority-and-conflict-handling), and applies to humans and agents alike. In short: manifesto invariants, then security, then architecture and accepted decisions, then release acceptance, then roadmap sequencing, then the task at hand. A more specific document may tighten a rule but never loosen one.
 
 ## Code map
+
+The full tree, component boundaries, state ownership and the documentation migration map are in
+[the repository map](REPOSITORY-MAP.md). The table below is the short orientation version.
 
 | Directory | Start here when changing. |
 | --- | --- |

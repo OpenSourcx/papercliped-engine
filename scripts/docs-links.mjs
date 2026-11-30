@@ -9,8 +9,10 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, normalize, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const repoRoot = resolve(new URL("..", import.meta.url).pathname);
+// fileURLToPath, not URL.pathname: on Windows the latter yields "/C:/...", which resolve() cannot use.
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
 /** Tracked files, so untracked scratch files and ignored build output are never checked. */
 export function trackedFiles(root = repoRoot) {
@@ -108,7 +110,7 @@ export function checkAll(root = repoRoot) {
   return { files: files.length, links, problems };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   const { files, links, problems } = checkAll();
   for (const p of problems) console.error(`${p.file}: ${p.link} -> ${p.reason}`);
   console.log(`${files} markdown files, ${links} links, ${problems.length} problem(s)`);

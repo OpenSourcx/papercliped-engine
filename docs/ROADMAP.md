@@ -12,26 +12,50 @@ environment stated in its PR; it is not a release sign-off. Dated outcomes live 
 The phase lists further down are organised by product area and remain the working plan. This section states
 the **order in which gates may be passed**, which cuts across them.
 
+Two prerequisite suites sit ahead of integrated remote agent testing. **Both** must be independently
+verified before that gate opens; neither substitutes for the other.
+
 | Gate | What it covers | Must be true before it opens |
 | --- | --- | --- |
-| G0 | Repository inventory, cleanup, restructure and governance adoption | Nothing. Runs continuously and in parallel with everything else. |
-| G1 | Model routing qualified — authorized selection recorded, disallowed model or provider and unavailable provider fail closed | `A03` passes at `nested` or `real-host`. Components are `packages/task-router`, `packages/model-eval`, `services/epaperclip/src/task-router-*.ts`. |
-| G2 | Agent container lifecycle qualified — provision, readiness, isolation, cancellation, cleanup and interrupted-run reconciliation, including the ACP lane | `A04` passes at `nested` or `real-host`. |
-| G3 | Integrated remote agent acceptance | **G1 and G2 both complete and independently verified.** Then `A05`, `A06`, `A07`, `A11`. |
-| G4 | Supported daily infrastructure and Pin workflows | G3. Then `A08`, `A09`, `A10`. |
-| G5 | Release qualification for a declared supported scope | G4, plus `A01`, `A02`, `A12`, `A13`, `A14`, `A15`. |
+| G0 | Repository inventory, cleanup, restructure and governance adoption | Nothing. Runs continuously, in parallel with everything else. |
+| **G1 — Model Orc** | Completing **and verifying** the model orchestration path: authorized selection executes and is recorded; a disallowed model or provider, and an unavailable provider, fail closed | `A03` verified at `nested` or `real-host`. "Model Orc" is this project's label for the work, not a component name and not a second orchestrator — see [ADR 0010](decisions/0010-model-orc-label-and-gate-sequencing.md). The code is `packages/task-router`, `packages/model-eval`, `services/epaperclip/src/task-router-*.ts`. |
+| **G2 — ACP container setup and lifecycle** | Agent containers provision, become ready, execute, cancel and clean up, with isolation held and interrupted runs reconciled; the ACP lane exercised as well as the default direct lane | `A04` verified at `nested` or `real-host`. An explicit prerequisite in its own right: it is **not** folded into G1 and is not satisfied by it. |
+| G3 — Integrated remote agent acceptance | The full lab run across identity, environment, model, execution, persistence, policy and audit | **G1 and G2 both verified.** Then `A05`, `A06`, `A07`, `A11`. |
+| G4 — Supported infrastructure and Pin | Supported host operations, scoped delegation, approvals, automation and team notifications | G3. Then `A08`, `A09`, `A10`. |
+| G5 — Release qualification | A declared supported scope is release-qualified | G4, plus `A01`, `A02`, `A12`, `A13`, `A14`, `A15`. |
 
-G1 and G2 may proceed in parallel; their contracts are agreed in
-[architecture](ARCHITECTURE.md) and recorded in [decision records](decisions/README.md). Cleanup and tests
-accompany every gate. Component tests may run throughout and never substitute for the integrated lab.
+### Completion is not verification
+
+These are tracked separately and gate differently.
+
+| | What it means | Does it open a gate? |
+| --- | --- | --- |
+| **Completion** | The path is finished and can run: selection wired end to end, the selection recorded, every denial path reachable. Unit and fake-backed tests pass. | **No.** |
+| **Verification** | The behaviour is demonstrated on real supported infrastructure, success and denial, with dated evidence and a named environment class. | **Yes.** |
+
+A gate opens on verification only. "The code is finished" is not a gate condition anywhere in this
+repository, and a completed-but-unverified path is exactly the state the manifesto forbids calling done.
+
+### Component qualification is not full lab acceptance
+
+Qualifying `A03` opens G1. Qualifying `A04` opens G2. Neither opens G3, and the two together are a
+*precondition* for the integrated run rather than a substitute for it: G3 tests what only appears when
+identity, environment, model, execution, persistence, policy and audit run together against one real agent
+run. Component tests may run throughout and never stand in for the lab.
+
+G1 and G2 may proceed in parallel. Their contracts are in [architecture](ARCHITECTURE.md) and their
+decisions in [decision records](decisions/README.md). **They do not depend on each other** — `A04` is
+exercised with a stand-in harness, and `A03` at the routing layer — so neither can block the other; see
+[the acceptance procedures](validation/ACCEPTANCE-PROCEDURES.md#no-circular-prerequisite). Cleanup and tests
+accompany every gate.
 
 Three rules apply to every gate:
 
 - **A blocked mandatory acceptance row means no qualified release.** Scope may be narrowed by a recorded
   maintainer decision; it may not be narrowed to clear a gate quietly.
-- **Independent verification means a different run, on real supported infrastructure, recorded with its own
-  date and evidence.** A passing unit suite, a fake-Proxmox harness or an installer simulation does not open
-  a gate.
+- **Independent verification means a separate run, on real supported infrastructure, recorded with its own
+  date and evidence.** A passing unit suite, a fake-Proxmox harness or an installer simulation does not
+  open a gate.
 - **Do not run the integrated lab opportunistically.** It needs a disposable host, authorized test
   identities and retained evidence; see
   [release acceptance preconditions](validation/RELEASE-ACCEPTANCE.md#preconditions).

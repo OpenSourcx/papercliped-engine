@@ -255,8 +255,29 @@ What they check:
 | Terminology | `environment group` is not reintroduced outside the mapping table. |
 | Nested instructions | Any nested `AGENTS.md`/`CLAUDE.md` states that it only tightens or supplements, and grants no exception. |
 
+| Acceptance procedures | Every row links to its own procedure section, and each procedure carries prerequisites, steps, evidence, failure conditions and a security boundary. |
+| Prerequisite acyclicity | `A03` and `A04` do not name each other as prerequisites. |
+| Roadmap intent | The Model Orc label, the completion-versus-verification distinction and the no-second-orchestrator commitment are all still stated. |
+| Repository map | The map exists and carries the tree, boundaries, the ownership distinction and the migration table. |
+
 The link check found a real pre-existing defect on its first run: `docs/E2E.md` linked a heading anchor in
 `docs/UPGRADING.md` that GitHub does not generate, because GitHub strips dots from headings rather than
-converting them to hyphens. It is fixed, and the check now prevents the class. They are lint-grade checks on the repository's own
-documents: they catch drift and broken references. They do not and cannot verify that a security control
-works, and passing them is not evidence for any acceptance row.
+converting them to hyphens. It is fixed, and the check now prevents the class.
+
+### What these checks are, and are not
+
+| | Lint-grade checks (what exists) | Review and ruleset enforcement (what does not) |
+| --- | --- | --- |
+| What it does | Reads this repository's own files and fails a job when a document, link, identifier or workflow permission has drifted | Decides whether a change may be merged |
+| Where it runs | `pnpm test:scripts` locally, and the `checks` and `governance` jobs in CI | A branch ruleset or branch protection rule, plus `CODEOWNERS` for owner review |
+| Status | **Active.** Verified green at the head of this branch | **Not configured.** `main` verified unprotected and rulesets `[]` on 2026-11-30; no `CODEOWNERS` file |
+| What a green run proves | The documents are internally consistent and the workflow permissions have not regressed | Nothing — it is not a gate |
+| What it cannot prove | That any security control works; that any acceptance row passes; that a boundary is enforced at runtime | — |
+
+So: a check defined in YAML proves a job runs. Only a ruleset or branch protection makes it **required** to
+merge, and only a `CODEOWNERS` file **plus** a protection rule makes code-owner review mandatory — GitHub's
+own documentation is explicit that `CODEOWNERS` alone requests reviews rather than requiring them. Until a
+maintainer configures those, every check here is advisory, and nothing in this governance set gates a merge.
+
+These checks are also not evidence for any acceptance row. They run at the `unit` environment class, which
+[the contract](validation/RELEASE-ACCEPTANCE.md#status-vocabulary) states can never qualify a row.

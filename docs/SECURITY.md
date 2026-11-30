@@ -7,7 +7,17 @@ with `pnpm test` and `bash deploy/test/run.sh`.
 
 ## Reporting a vulnerability
 
-Please report privately, not in a public issue.
+Please report privately, not in a public issue. **Never include exploit detail, escape procedures or
+secrets in a public issue, a pull request or any repository document.**
+
+> **Verified 2026-11-30: there is currently no working private channel.** GitHub private vulnerability
+> reporting is **disabled** for this repository
+> (`GET /repos/OpenSourcx/papercliped-engine/private-vulnerability-reporting` → `{"enabled": false}`), which
+> confirms the open item under ["Needs the owner"](#needs-the-owner) below. Only an owner or administrator
+> can enable it, under **Settings → Advanced Security → Private vulnerability reporting**. Recorded as
+> maintainer decision **[M2](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**; **no setting
+> was changed**. Until it is enabled, step 1 below cannot be followed — hold the report and ask a maintainer
+> to open a channel rather than filing details publicly.
 
 1. Use GitHub's private vulnerability reporting on the repository (Security tab, "Report a vulnerability"). The owner needs
    the feature switched on for the repository (Settings, Code security); until it is, there is no private channel listed
@@ -59,6 +69,16 @@ a shell on the host, or findings in Proxmox, the engine or Node.js themselves (r
 The engine listens on host loopback in authenticated mode, so an agent container cannot reach it. Paperclip hands each agent two MCP server addresses on that loopback port. The provider gives a container that port through an SSH reverse forward it opens itself (the container's sshd allows `AllowTcpForwarding remote` and `PermitListen 127.0.0.1:3100`, nothing else), ending at a relay on host loopback that forwards exactly `GET`/`POST /mcp/runtime-tools` and `POST /api/mcp/project-tools`. The agent's own run-scoped bearer token goes through unchanged and the engine still authenticates it; the relay adds no credential, drops cookies and unlisted headers, and rejects every other path or method (`plugins/proxmox-sandbox/src/mcp-relay.ts`, tests in `test/mcp-relay.test.ts`). What it does not do: it is not a general proxy, and other engine routes are as unreachable from a container as before.
 
 ## What is enforced, and where
+
+> **Notice added 2026-11-30, unresolved.** The Pin row in this table states that "Pin never changes anything
+> itself: action tools only propose". [PIN.md](PIN.md) documents five Agent-mode permission modes of which
+> three (**Accept edits**, **Auto**, **Bypass permissions**) execute actions at once. One of the two is
+> stale. Amending an enforcement claim in this policy is a maintainer decision and has **not** been made
+> here: **[M9](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**. The row below is left exactly
+> as it was. Do not rely on it, or on `PIN.md`, as the authority on what Pin may execute until M9 is decided.
+>
+> This table also has **no row** for agent-container network policy, although an isolated bridge and a boot
+> firewall are configured on the documented clean-install path: **M12**.
 
 | Rule | Where | Test |
 | --- | --- | --- |
