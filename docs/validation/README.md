@@ -1,0 +1,35 @@
+# ePaperclip validation
+
+Use this page to see what has actually been run, what did not work, and where outside help is useful. Functional checks here are not a security certification.
+
+## Maintainer host check: 2026-11-30
+
+A read-only preflight identified Proxmox VE 9.2.27. ePaperclip was not installed. The host serves unrelated workloads, and no designated disposable test target was identified. No ePaperclip runtime checks were run as part of this preflight, and no changes were made to the host. In particular, this is **not** an install or compatibility result for Proxmox 9.2.27.
+
+## Historical host observations
+
+APT and dpkg records from an x86_64 Proxmox host show ePaperclip v1.0.0 installed on November 14, 2026. On November 15, package upgrades went through v1.0.1, v1.0.2, and v1.0.3-rc1; the final v1.0.3 package was installed on November 16 and removed and purged on November 22. These records verify package-level install, upgrade, and uninstall events. They do not establish a fresh host, independent signature verification, working runtime after each update, or successful rollback or reinstall.
+
+On an earlier Proxmox installation running ePaperclip **v1.0.2**, the Paperclip engine served chat and adapter requests. The dashboard's host-summary request failed. A successful Flow Compare agent run was not verified. These are historical observations, not current results and not a full fresh-install, upgrade, or rollback test.
+
+For automated coverage see [CI](../../.github/workflows/ci.yml) and the [historical real-engine harness](../E2E.md), which drives the real console and engine against a **fake Proxmox**. Release notes and the [stable-v1 ledger](../STABLE-V1-LEDGER.md) give their own dated evidence. Do not combine these into a claim that a physical host passed.
+
+## Real-host test matrix
+
+Run installer lifecycle and write-path checks only on a disposable test node, or a disposable nested Proxmox installation clearly marked as nested. Use synthetic data, test accounts, and disposable guests; never experiment on someone else's live guests or cluster. Keep a tested recovery path and access to the stock Proxmox console.
+
+| Area | Check | Current real-host status |
+| --- | --- | --- |
+| Installation | Verify the release signature, do a clean signed APT install, sign in and check the stock console is unaffected. Repeat npm or script entry points separately if covered. | Blocked: no isolated install target identified |
+| Release lifecycle | Confirm backup, upgrade from a named version, verify health and test data, roll back, and verify data again; document reinstall separately. | Blocked: no isolated install target identified |
+| Console and access | Sign in with representative roles; check node summary, inventory, storage and backups. Verify permitted and denied actions match the roles configured for the test. | Not run in current check |
+| Nodes and guests | On disposable guests only, check supported VM/LXC operations and test backup/restore. Record storage type and topology. | Not run in current check |
+| Organizations and agent containers | Set up a test organization and unprivileged container template, run a harmless test task, check stop/restart behavior and cleanup. | Not run in current check |
+| Pin and automations | Check overview, preview and approval; use a harmless rule against a test guest. | Not run in current check |
+| Workers and optional integrations | Check pairing, task delivery, reconnect, and supported integrations only when the required environments and test accounts exist. | Not run in current check |
+
+## Record a result
+
+For each run, record date, release/version or commit, package channel, Proxmox version, bare metal vs. nested, single node vs. cluster, storage type, check, expected and actual behavior, and status (**pass**, **fail**, **blocked**, **not run**). Mark test limitations explicitly and link the relevant public issue for a non-sensitive failure when one exists. If a fix lands, retain the original outcome and record a new run against the fixed version.
+
+Share small, redacted evidence snippets only. Remove IPs, host/guest names, account details, tenant data, tokens, keys, and unrelated workloads. For suspected security issues, use the [security policy](../SECURITY.md) instead of public logs or tickets.
