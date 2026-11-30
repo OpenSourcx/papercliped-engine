@@ -2,6 +2,43 @@
 
 Each phase ends with something that runs on a real Proxmox host.
 
+No phase below is asserted complete. A checked box means the work landed and its own checks passed in the
+environment stated in its PR; it is not a release sign-off. Dated outcomes live in
+[validation](validation/README.md), and the release gate is
+[release acceptance](validation/RELEASE-ACCEPTANCE.md).
+
+## Dependency order and gates
+
+The phase lists further down are organised by product area and remain the working plan. This section states
+the **order in which gates may be passed**, which cuts across them.
+
+| Gate | What it covers | Must be true before it opens |
+| --- | --- | --- |
+| G0 | Repository inventory, cleanup, restructure and governance adoption | Nothing. Runs continuously and in parallel with everything else. |
+| G1 | Model routing qualified — authorized selection recorded, disallowed model or provider and unavailable provider fail closed | `A03` passes at `nested` or `real-host`. Components are `packages/task-router`, `packages/model-eval`, `services/epaperclip/src/task-router-*.ts`. |
+| G2 | Agent container lifecycle qualified — provision, readiness, isolation, cancellation, cleanup and interrupted-run reconciliation, including the ACP lane | `A04` passes at `nested` or `real-host`. |
+| G3 | Integrated remote agent acceptance | **G1 and G2 both complete and independently verified.** Then `A05`, `A06`, `A07`, `A11`. |
+| G4 | Supported daily infrastructure and Pin workflows | G3. Then `A08`, `A09`, `A10`. |
+| G5 | Release qualification for a declared supported scope | G4, plus `A01`, `A02`, `A12`, `A13`, `A14`, `A15`. |
+
+G1 and G2 may proceed in parallel; their contracts are agreed in
+[architecture](ARCHITECTURE.md) and recorded in [decision records](decisions/README.md). Cleanup and tests
+accompany every gate. Component tests may run throughout and never substitute for the integrated lab.
+
+Three rules apply to every gate:
+
+- **A blocked mandatory acceptance row means no qualified release.** Scope may be narrowed by a recorded
+  maintainer decision; it may not be narrowed to clear a gate quietly.
+- **Independent verification means a different run, on real supported infrastructure, recorded with its own
+  date and evidence.** A passing unit suite, a fake-Proxmox harness or an installer simulation does not open
+  a gate.
+- **Do not run the integrated lab opportunistically.** It needs a disposable host, authorized test
+  identities and retained evidence; see
+  [release acceptance preconditions](validation/RELEASE-ACCEPTANCE.md#preconditions).
+
+G1 and G2 are both currently unopened: `A03` has never executed a real model, and `A04` was explicitly not
+tested in the 2026-11-30 nested run.
+
 ## Phase 1: the host core (in progress)
 
 - [x] Proxmox API client

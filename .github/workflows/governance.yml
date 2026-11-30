@@ -1,0 +1,36 @@
+name: Governance
+# Fast, dependency-free policy checks on the repository's own governance documents.
+#
+# These are lint-grade checks: they catch drift, broken references and workflow-permission regressions.
+# They do not verify that any security control works, and a green run is not evidence for any acceptance
+# row -- see docs/GOVERNANCE.md#enforcement.
+#
+# The same checks also run inside the main CI job via `pnpm test:scripts`. This workflow exists so that a
+# documentation-only pull request gets an answer in seconds, and so there is a named check a maintainer can
+# add to the proposed ruleset for `main`.
+on:
+  pull_request:
+  push:
+    branches: [main]
+# Read-only. These checks never need to write to the repository, and they must never be able to.
+permissions:
+  contents: read
+concurrency:
+  group: governance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  governance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # persist-credentials: false so no token is left in the git config of a job that runs
+      # repository-provided code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24 }
+      # No install step: these checks use only the Node standard library and git.
+      - name: Documentation links and anchors
+        run: node scripts/docs-links.mjs
+      - name: Governance, agent-instruction, ADR and acceptance checks
+        run: node --test scripts/governance-checks.test.mjs

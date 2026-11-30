@@ -10,8 +10,12 @@
 | Use or work on features | [Machines](MACHINE.md), [cluster](CLUSTER.md), [disks](DISKS.md), [organizations](ORGS.md), [Pin and automations](PIN.md), [connectors](CONNECTORS.md), [workers](WORKER-FABRIC-GUIDE.md) |
 | Validate a change | [Contributor checks](../CONTRIBUTING.md), [end-to-end harness](E2E.md), [real-host report and test matrix](validation/README.md) |
 | Understand releases and planning | [Releasing](RELEASING.md), [updates](UPDATES.md), [changelog](../CHANGELOG.md), [roadmap](ROADMAP.md), [stable-v1 ledger](STABLE-V1-LEDGER.md) |
+| Know what the project promises, who decides, and what blocks a release | [Manifesto](../MANIFESTO.md), [governance](GOVERNANCE.md), [release acceptance](validation/RELEASE-ACCEPTANCE.md), [decision records](decisions/README.md) |
+| Contribute as an agent, or configure one | [Repository instructions](../AGENTS.md) |
 
 Dated handoffs, build plans, and earlier evidence preserve history. Use the guides above for current operating instructions and the validation report for dated outcomes.
+
+Authority between these documents is defined once, in [AGENTS.md](../AGENTS.md#authority-and-conflict-handling), and applies to humans and agents alike. In short: manifesto invariants, then security, then architecture and accepted decisions, then release acceptance, then roadmap sequencing, then the task at hand. A more specific document may tighten a rule but never loosen one.
 
 ## Code map
 

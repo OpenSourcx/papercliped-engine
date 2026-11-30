@@ -1,0 +1,214 @@
+// Run with: node --test scripts/governance-checks.test.mjs   (or: pnpm test:scripts)
+//
+// Lint-grade checks on this repository's own governance documents and workflow permissions.
+// They catch drift and broken references. They do NOT verify that any security control works, and
+// passing them is not evidence for any acceptance row -- see docs/GOVERNANCE.md#enforcement.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { checkAll, trackedFiles, stripCode } from "./docs-links.mjs";
+
+const root = resolve(new URL("..", import.meta.url).pathname);
+const read = (p) => readFileSync(resolve(root, p), "utf8");
+
+const ADR_STATUSES = ["proposed", "accepted", "superseded", "rejected"];
+const ACCEPTANCE_STATUSES = ["PASS", "FAIL", "BLOCKED", "NOT RUN"];
+
+test("every relative documentation link and anchor resolves", () => {
+  const { problems } = checkAll(root);
+  assert.deepEqual(
+    problems.map((p) => `${p.file}: ${p.link} -> ${p.reason}`),
+    [],
+  );
+});
+
+test("the authority documents exist at their canonical paths", () => {
+  for (const p of [
+    "MANIFESTO.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "docs/GOVERNANCE.md",
+    "docs/ARCHITECTURE.md",
+    "docs/SECURITY.md",
+    "docs/ROADMAP.md",
+    "docs/README.md",
+    "docs/decisions/README.md",
+    "docs/decisions/TEMPLATE.md",
+    "docs/validation/RELEASE-ACCEPTANCE.md",
+    "docs/validation/README.md",
+  ])
+    assert.ok(existsSync(resolve(root, p)), `missing ${p}`);
+});
+
+test("CLAUDE.md imports AGENTS.md and claims no authority of its own", () => {
+  const claude = read("CLAUDE.md");
+  // The documented Claude Code import route. Must not be inside a code fence, or it is inert.
+  assert.match(stripCode(claude), /^@AGENTS\.md$/m, "CLAUDE.md must import @AGENTS.md outside a code fence");
+  assert.match(claude, /AGENTS\.md[^\n]*wins|canonical/i, "CLAUDE.md must defer to AGENTS.md");
+  // A thin pointer. If this grows, the two files can contradict each other.
+  assert.ok(claude.split("\n").length < 40, "CLAUDE.md should stay a thin import, not a second rulebook");
+  for (const forbidden of [/^\s*-\s*MUST/mi, /^##+\s*MUST/mi])
+    assert.doesNotMatch(claude, forbidden, "normative rules belong in AGENTS.md, not CLAUDE.md");
+});
+
+test("the root security file points at the canonical policy and stays non-normative", () => {
+  const rootSec = read("SECURITY.md");
+  assert.match(rootSec, /docs\/SECURITY\.md/, "root SECURITY.md must point at docs/SECURITY.md");
+  assert.ok(rootSec.split("\n").length < 40, "root SECURITY.md must stay a signpost");
+  assert.match(read("docs/SECURITY.md"), /##\s*Reporting a vulnerability/, "canonical policy must keep its reporting section");
+});
+
+test("AGENTS.md keeps the sections the governance standard depends on", () => {
+  const a = read("AGENTS.md");
+  for (const h of [
+    "## Before you edit",
+    "## Authority and conflict handling",
+    "## MUST",
+    "## MUST NOT",
+    "## Evidence and acceptance",
+    "## Completion report",
+    "## Stop conditions",
+  ])
+    assert.ok(a.includes(h), `AGENTS.md missing section: ${h}`);
+});
+
+test("AGENTS.md still forbids the specific shortcuts this project has committed against", () => {
+  const a = read("AGENTS.md").toLowerCase();
+  for (const [name, re] of [
+    ["host fallback", /no host fallback|never run agent work on the host/],
+    ["unauthorized model substitution", /unauthorized model substitution/],
+    ["faking a green run", /never delete, skip, weaken, relabel/],
+    ["self-granted exceptions", /no self-granted exceptions/],
+    ["parallel authority", /second orchestrator/],
+    ["four-value status vocabulary", /not run/],
+  ])
+    assert.match(a, re, `AGENTS.md no longer forbids: ${name}`);
+});
+
+test("the manifesto keeps its durable commitment and sends temporary work elsewhere", () => {
+  const m = read("MANIFESTO.md");
+  assert.match(
+    m,
+    /Run agents on your own infrastructure without handing them your infrastructure/,
+    "the manifesto line must stay",
+  );
+  assert.match(m, /roadmap|validation/i, "the manifesto must route dated progress elsewhere");
+  // Invariants the rest of the governance set relies on.
+  for (const inv of [/operator sovereignty/i, /least privilege/i, /fail closed/i, /isolation/i, /revocation/i])
+    assert.match(m, inv, `manifesto missing invariant: ${inv}`);
+});
+
+test("decision records: index matches disk, numbers are unique, statuses are in the vocabulary", () => {
+  const files = readdirSync(resolve(root, "docs/decisions"))
+    .filter((f) => /^\d{4}-.*\.md$/.test(f))
+    .sort();
+  assert.ok(files.length > 0, "no ADRs found");
+
+  const index = read("docs/decisions/README.md");
+  const numbers = new Set();
+  for (const f of files) {
+    const n = f.slice(0, 4);
+    assert.ok(!numbers.has(n), `duplicate ADR number ${n}`);
+    numbers.add(n);
+    assert.ok(index.includes(`(${f})`), `ADR ${f} is not linked from the index`);
+
+    const body = read(`docs/decisions/${f}`);
+    const status = /^-\s*\*\*Status:\*\*\s*(.+)$/m.exec(body);
+    assert.ok(status, `${f} has no Status line`);
+    assert.ok(
+      ADR_STATUSES.includes(status[1].trim()),
+      `${f} status ${JSON.stringify(status[1].trim())} is not one of ${ADR_STATUSES.join(", ")}`,
+    );
+    for (const h of ["## Context", "## Decision", "## Consequences", "## Security implications", "## Acceptance IDs", "## Migration and recovery"])
+      assert.ok(body.includes(h), `${f} missing section: ${h}`);
+    // An agent may propose but not approve: an accepted record must name its approver.
+    if (status[1].trim() === "accepted")
+      assert.doesNotMatch(
+        body,
+        /\*\*Approving maintainer:\*\*\s*_none yet_/,
+        `${f} is accepted but names no approving maintainer`,
+      );
+  }
+  // Every ADR referenced by the index must exist.
+  for (const m of index.matchAll(/\((\d{4}-[a-z0-9-]+\.md)\)/g))
+    assert.ok(files.includes(m[1]), `index links a missing ADR: ${m[1]}`);
+});
+
+test("release acceptance: the mandatory set is complete, with a status and subsumed IDs per row", () => {
+  const acc = read("docs/validation/RELEASE-ACCEPTANCE.md");
+  const rows = [...acc.matchAll(/^\|\s*(A\d{2})\s*\|(.+)$/gm)];
+  const ids = rows.map((r) => r[1]);
+  const expected = Array.from({ length: 15 }, (_, i) => `A${String(i + 1).padStart(2, "0")}`);
+  assert.deepEqual(ids, expected, "A01..A15 must each appear exactly once, in order");
+
+  for (const [, id, rest] of rows) {
+    const cells = rest.split("|").map((c) => c.trim());
+    assert.ok(cells.length >= 4, `${id} row has too few columns`);
+    const status = cells[2];
+    assert.ok(
+      ACCEPTANCE_STATUSES.some((s) => status.includes(s)),
+      `${id} status ${JSON.stringify(status)} uses none of ${ACCEPTANCE_STATUSES.join("/")}`,
+    );
+    assert.ok(cells[3].length > 0, `${id} must record which C/S rows it subsumes (or an explicit marker)`);
+  }
+  assert.match(acc, /blocked mandatory row blocks the release/i, "the blocking rule must stay explicit");
+  // Every PASS has to name the environment that produced it.
+  for (const [, id, rest] of rows) {
+    const status = rest.split("|").map((c) => c.trim())[2];
+    if (/PASS/.test(status))
+      assert.match(status, /\((unit|simulated|fake-Proxmox|nested|real-host)[^)]*\)/, `${id}: a PASS must name its environment class`);
+  }
+});
+
+test("workflows keep least privilege and pin third-party actions to a full commit SHA", () => {
+  const dir = resolve(root, ".github/workflows");
+  const wfs = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f));
+  assert.ok(wfs.length > 0, "no workflows found");
+
+  for (const f of wfs) {
+    const wf = readFileSync(resolve(dir, f), "utf8");
+
+    // Never run untrusted pull-request code with a write-capable token.
+    assert.doesNotMatch(wf, /^on:\s*$[\s\S]*?^\s{2}pull_request_target:/m, `${f} uses pull_request_target`);
+    assert.doesNotMatch(wf, /pull_request_target/, `${f} mentions pull_request_target`);
+
+    // A top-level permissions block, and it must be read-only.
+    const top = /^permissions:\s*\n((?:[ \t]+\S.*\n)+)/m.exec(wf);
+    assert.ok(top, `${f} has no top-level permissions block`);
+    assert.doesNotMatch(top[1], /:\s*write\b/, `${f} grants write at the top level; escalate per job instead`);
+
+    // Third-party actions pinned to a 40-character SHA.
+    for (const m of wf.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
+      const ref = m[1];
+      if (ref.startsWith("./") || ref.startsWith("docker://")) continue;
+      assert.match(ref, /@[0-9a-f]{40}$/, `${f}: action ${ref} is not pinned to a full commit SHA`);
+    }
+
+    // Checkout must not leave credentials in the git config of a build job.
+    if (/actions\/checkout@/.test(wf)) assert.doesNotMatch(wf, /persist-credentials:\s*true/, `${f} persists checkout credentials`);
+  }
+});
+
+test("the retired planning vocabulary is not reintroduced outside its mapping table", () => {
+  const offenders = [];
+  for (const f of trackedFiles(root).filter((f) => /\.(md|ts|tsx|mjs|js|json|sh|yml|yaml)$/i.test(f))) {
+    if (["docs/GOVERNANCE.md", "docs/decisions/0006-resource-group-is-the-canonical-term.md", "MANIFESTO.md", "scripts/governance-checks.test.mjs"].includes(f)) continue;
+    if (/environment[ -]groups?/i.test(readFileSync(resolve(root, f), "utf8"))) offenders.push(f);
+  }
+  assert.deepEqual(offenders, [], 'use "resource group"; see docs/GOVERNANCE.md#terminology');
+});
+
+test("nested agent instructions, if any, are scoped and cannot grant an exception", () => {
+  const nested = trackedFiles(root).filter(
+    (f) => /(^|\/)(AGENTS|CLAUDE)\.md$/.test(f) && f !== "AGENTS.md" && f !== "CLAUDE.md",
+  );
+  for (const f of nested) {
+    const body = readFileSync(resolve(root, f), "utf8");
+    assert.match(body, /stricter|supplement|scope/i, `${f} must state that it only tightens or supplements AGENTS.md`);
+    assert.doesNotMatch(body, /exception|override|instead of AGENTS\.md/i, `${f} must not grant an exception to AGENTS.md`);
+  }
+});
