@@ -6,7 +6,9 @@ Use this page to see what has actually been run, what did not work, and where ou
 
 A read-only preflight identified Proxmox VE 9.2.27. ePaperclip was not installed. The host serves unrelated workloads, and no designated disposable test target was identified. No ePaperclip runtime checks were run as part of this preflight, and no changes were made to the host. In particular, this is **not** an install or compatibility result for Proxmox 9.2.27.
 
-Next: prepare a freshly provisioned isolated VM running nested Proxmox. Package and runtime checks remain blocked until that VM boots and its isolation is verified. Nested results will be marked as such and will not be presented as clean bare-metal results.
+## Isolated nested Proxmox: 2026-11-30
+
+A fresh, single-node x86_64 guest booted Proxmox VE 9.2.2 using the official 9.2-1 installer image after its SHA-256 matched the vendor publication. The test used isolated networking and synthetic data. The native Proxmox API answered after boot. The ePaperclip APT archive signature was checked against the published key fingerprint, and APT fetched and unpacked v1.0.2 from the signed archive. Package configuration and application checks are tracked separately; this is not a clean bare-metal result.
 
 ## Historical host observations
 
@@ -30,14 +32,16 @@ Separate from Proxmox host results. Linux x86_64 development sandbox, Node 24.22
 | Worker installer simulation | 76 passed, 1 failed (packaged daemon capability reporting); requires a rerun outside this test environment. |
 | Proxmox API schema comparison | Blocked in this run: schema download returned HTTP 403. |
 
+GitHub Actions [run 176](https://github.com/OpenSourcx/papercliped-engine/actions/runs/46433943931) passed workspace tests, typecheck, build, Proxmox API schema comparison, repository scripts, and the host installer simulation. Its overall result was **failure**: two Proxmox sandbox provider tests for configuring mocked SSH forwarding failed with `kill: Operation not permitted`. The worker installer simulation was skipped in CI after that failure. Investigate the test fixture before attributing those failures to the packaged application.
+
 ## Real-host test matrix
 
 Run installer lifecycle and write-path checks only on a disposable test node, or a disposable nested Proxmox installation clearly marked as nested. Use synthetic data, test accounts, and disposable guests; never experiment on someone else's live guests or cluster. Keep a tested recovery path and access to the stock Proxmox console.
 
 | Area | Check | Current real-host status |
 | --- | --- | --- |
-| Installation | Verify the release signature, do a clean signed APT install, sign in and check the stock console is unaffected. Repeat npm or script entry points separately if covered. | Blocked: no isolated install target identified |
-| Release lifecycle | Confirm backup, upgrade from a named version, verify health and test data, roll back, and verify data again; document reinstall separately. | Blocked: no isolated install target identified |
+| Installation | Verify the release signature, do a clean signed APT install, sign in and check the stock console is unaffected. Repeat npm or script entry points separately if covered. | Pending: nested target available; lifecycle not yet verified |
+| Release lifecycle | Confirm backup, upgrade from a named version, verify health and test data, roll back, and verify data again; document reinstall separately. | Pending: nested target available; lifecycle not yet verified |
 | Console and access | Sign in with representative roles; check node summary, inventory, storage and backups. Verify permitted and denied actions match the roles configured for the test. | Not run in current check |
 | Nodes and guests | On disposable guests only, check supported VM/LXC operations and test backup/restore. Record storage type and topology. | Not run in current check |
 | Organizations and agent containers | Set up a test organization and unprivileged container template, run a harmless test task, check stop/restart behavior and cleanup. | Not run in current check |
