@@ -19,22 +19,23 @@ on:
         default: ""
 
 permissions:
-  contents: write
-  id-token: write # npm Trusted Publishing and provenance
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     if: github.event_name != 'workflow_dispatch' || inputs.republish_tag == ''
+    outputs:
+      artifact_attempt: ${{ steps.record_attempt.outputs.value }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
@@ -55,7 +56,7 @@ jobs:
           npm --prefix plugins/remote-worker test
           npm --prefix plugins/remote-worker run build
       - name: Require the signing key for a tag
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
@@ -63,9 +64,9 @@ jobs:
           [ -f deploy/release-signing.pub ] || { echo "::error::deploy/release-signing.pub is not committed. Run scripts/release-keygen.mjs once (docs/RELEASING.md)."; exit 1; }
       - run: node scripts/package-release.mjs "${GITHUB_REF_NAME}"
         env:
-          EPC_REQUIRE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '0' }}
+          EPC_REQUIRE_SIGNING: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && '1' || '0' }}
       - name: Sign the release (Ed25519 over the manifest; the build fails if it can't)
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           EPC_RELEASE_VERSION: ${{ github.ref_name }}
@@ -73,7 +74,7 @@ jobs:
       - name: Build the worker release (deterministic; the same bytes for the same commit)
         run: bash scripts/package-worker.sh release
       - name: Sign the worker release (same Ed25519 key, its own manifest; the build fails if it can't)
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: node scripts/sign-worker-release.mjs
@@ -83,6 +84,45 @@ jobs:
         run: sudo env "PATH=$PATH" bash deploy/test/run.sh
       - name: Engine install from engine/package-lock.json (real npm ci, runs as nobody)
         run: sudo env "PATH=$PATH" EPC_TEST_REAL_ENGINE=1 bash deploy/test/run.sh real_engine
+      - name: Stage signed release assets for publishing
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-epaperclip-release-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            release/epaperclip.tar.gz
+            release/epaperclip.tar.gz.sha256
+            release/epaperclip.manifest.json
+            release/epaperclip.manifest.sig
+            release/epaperclip-worker-*.tar.gz
+            release/epaperclip-worker.manifest.json
+            release/epaperclip-worker.manifest.sig
+            release/get.sh
+            release/epaperclip_*_all.deb
+
+      - name: Record the artifact attempt
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        id: record_attempt
+        run: echo "value=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - name: Download signed assets from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-epaperclip-release-${{ needs.build.outputs.artifact_attempt }}
+          path: release
       - name: Publish the GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         env:
@@ -93,15 +133,21 @@ jobs:
           if node scripts/release-notes.mjs --tag "${GITHUB_REF_NAME}" --out release/notes.md; then flags=(--notes-file release/notes.md); else flags=(--generate-notes); fi
           case "${GITHUB_REF_NAME}" in *-*) flags+=(--prerelease) ;; esac
           gh release create "${GITHUB_REF_NAME}" release/epaperclip.tar.gz release/epaperclip.tar.gz.sha256 release/epaperclip.manifest.json release/epaperclip.manifest.sig release/epaperclip-worker-*.tar.gz release/epaperclip-worker.manifest.json release/epaperclip-worker.manifest.sig release/get.sh release/epaperclip_*_all.deb --title "${GITHUB_REF_NAME}" "${flags[@]}"
-      - name: Publish the npm package (Trusted Publishing; the GitHub release above is the artifact, so this never fails the run)
-        if: startsWith(github.ref, 'refs/tags/')
-        continue-on-error: true
-        working-directory: npm/epaperclip
-        run: |
-          npm install -g npm@^11.5.1
-          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
-          tag=latest; case "${GITHUB_REF_NAME}" in *-*) tag=next ;; esac
-          npm publish --access public --tag "$tag"
+
+  publish-distributions:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - name: Download signed assets from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-epaperclip-release-${{ needs.build.outputs.artifact_attempt }}
+          path: release
       - name: Publish the signed update feed (what installed devices read to find updates)
         if: startsWith(github.ref, 'refs/tags/')
         # A failure here never fails the release: devices fall back to GitHub's own release list.
@@ -143,11 +189,41 @@ jobs:
           bash scripts/publish-apt.sh --local "$repo"
           aws s3 sync "$repo/" "s3://${CLOUDFLARE_R2_BUCKET}/" --endpoint-url "$CLOUDFLARE_R2_ENDPOINT" --no-progress
 
+  publish-npm:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: [build, publish]
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing and provenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - name: Download signed assets from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-epaperclip-release-${{ needs.build.outputs.artifact_attempt }}
+          path: release
+      - name: Publish the npm package (Trusted Publishing; the GitHub release above is the artifact, so this never fails the run)
+        if: startsWith(github.ref, 'refs/tags/')
+        continue-on-error: true
+        working-directory: npm/epaperclip
+        run: |
+          npm install -g npm@^11.5.1
+          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
+          tag=latest; case "${GITHUB_REF_NAME}" in *-*) tag=next ;; esac
+          npm publish --access public --tag "$tag"
+
   # Re-runs only the publish steps for a tag that already has a GitHub release, from that release's own signed assets, when one of
   # them failed after the release was created (a re-run of the release job can't: it would try to create the release again).
   # npm Trusted Publishing is bound to this workflow file, so this is where it has to live. Dispatch it from main with the tag.
   republish:
     if: github.event_name == 'workflow_dispatch' && inputs.republish_tag != ''
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing and provenance
     runs-on: ubuntu-latest
     steps:
       - name: Only an existing release tag
@@ -155,9 +231,9 @@ jobs:
           TAG: ${{ inputs.republish_tag }}
         run: |
           case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::republish_tag must be a release tag like v1.0.0"; exit 1 ;; esac
-      - uses: actions/checkout@v4
-        with: { ref: "${{ inputs.republish_tag }}", fetch-depth: 0 }
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ inputs.republish_tag }}", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 24 }
       - name: Fetch that release's own assets (the signed files the npm package and the APT repository are made from)
         env:
@@ -199,11 +275,12 @@ jobs:
           aws s3 sync "$feed/" "s3://${CLOUDFLARE_R2_BUCKET}/" --endpoint-url "$CLOUDFLARE_R2_ENDPOINT" --no-progress
       - name: Take the APT public key from main (the tag may predate a key change; the script refuses a key that isn't the published one)
         if: ${{ !contains(inputs.republish_tag, '-') }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           path: main-checkout
           sparse-checkout: deploy/apt
+          persist-credentials: false
       - name: Publish the APT repository to Cloudflare R2 (stable releases only)
         if: ${{ !contains(inputs.republish_tag, '-') }}
         env:
