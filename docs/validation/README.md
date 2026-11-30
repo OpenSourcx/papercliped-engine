@@ -24,7 +24,7 @@ Separate from Proxmox host results. Linux x86_64 development sandbox, Node 24.22
 | --- | --- |
 | Locked dependency install, workspace typecheck and build | Pass. |
 | Release and repository scripts | 28 passed on Linux. A Windows attempt did not pass (19 passed, 9 failed); its errors included Windows file paths and unavailable POSIX tools. |
-| Console tests | 663 passed. These are automated tests, not a live console sign-in or host verification. |
+| Workspace tests | 2,224 passed (including all 663 console tests), 15 failed, and 22 were skipped. The failures were in the host-service suite and included Unix-socket permission errors, timeouts, and a DNS-related assertion in this environment. The full suite did not pass; compare with GitHub CI. These are not host results. |
 | Remote worker provider | Typecheck and build passed; 5 tests passed. |
 | Proxmox sandbox provider | Typecheck and build passed; 112 tests passed, 5 skipped. One SSH integration suite could not initialize because the Linux sandbox denied network-interface enumeration. |
 | Worker installer simulation | 76 passed, 1 failed (packaged daemon capability reporting); requires a rerun outside this test environment. |
