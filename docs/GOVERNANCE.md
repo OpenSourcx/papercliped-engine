@@ -106,6 +106,11 @@ merge requirement needs a branch protection rule or a ruleset in addition.
 
 Changes in these areas require a security review and an ADR, and may not be made by an agent acting alone:
 
+Not on this list, and so needing an ADR but not a security review: the harness transport lane (ACP versus
+direct command line). It is a public-interface and release-scope choice, not a trust boundary — but changing
+it for all agents reverses documented, user-chosen behaviour and therefore still needs a recorded decision.
+
+
 | Boundary | Why |
 | --- | --- |
 | The Proxmox token holder (`services/host-broker/`) | Sole holder of hypervisor credentials. |
@@ -113,6 +118,7 @@ Changes in these areas require a security review and an ADR, and may not be made
 | Resource-group definition and enforcement | The isolation boundary between organizations. |
 | Model and provider selection | Unauthorized substitution is an invariant breach. |
 | Sandbox and worker providers (`plugins/`) | Where agent code actually executes. |
+| Agent container network policy (the isolated bridge and its firewall) | The egress boundary for agent workloads. Note the documentation conflict recorded as M12. |
 | The upstream engine pin (`engine/`) | Compatibility set; moves only on a qualified upgrade. |
 | Release signing, the APT repository and the update feed (`scripts/`, `deploy/`, `.github/workflows/release.yml`) | Supply chain. |
 | Vault and secret handling | Secret exposure. |
@@ -124,7 +130,27 @@ An exception is a documented, scoped, time- or version-bounded deviation. It req
 [docs/SECURITY.md](SECURITY.md) already keeps an "Accepted, with reasons" section; exceptions belong there or
 in an ADR that it links.
 
+**Exceptions operate below the invariant line.** They can cover an architecture contract, a default, a scope
+boundary or a process step. They **cannot** cover a [manifesto](../MANIFESTO.md#non-negotiable-principles)
+invariant: there is no scoped, temporary or bounded form of "host fallback is allowed this once". Changing
+an invariant is an *amendment* to `MANIFESTO.md`, which that document already says requires explicit
+maintainer approval and a recorded decision. See
+[ADR 0009](decisions/0009-operator-override-and-proposed-decisions.md).
+
 No contributor — and no agent — may create an exception by implementing one.
+
+## Document standing
+
+| Document | Standing |
+| --- | --- |
+| [MANIFESTO.md](../MANIFESTO.md) | Invariants. Amendable only by a maintainer-approved ADR. |
+| [docs/SECURITY.md](SECURITY.md) | Mandatory controls. |
+| [docs/ARCHITECTURE.md](ARCHITECTURE.md) and `accepted` ADRs | Implementation contracts. |
+| [docs/validation/RELEASE-ACCEPTANCE.md](validation/RELEASE-ACCEPTANCE.md) | What counts as proof. |
+| [docs/ROADMAP.md](ROADMAP.md) | Sequencing and gates. |
+| `proposed` ADRs | Reasoning, not authority. Cite the argument, not a settled answer. |
+| [docs/VISION.md](VISION.md) | **Product vision, not authority.** Outside the order above. It may describe intentions the current invariants do not permit; where it conflicts with the manifesto, the manifesto wins. It should not be cited as a specification, although [docs/PLAN-PAPERCLIP-PARITY.md](PLAN-PAPERCLIP-PARITY.md) currently calls it "the product spec" — an inconsistency recorded as a maintainer decision. |
+| Dated handoffs, plans, ledgers, evidence pages | Historical record. Evidence of what was true on a date, not a current rule. |
 
 ## Security review routing
 
@@ -164,12 +190,25 @@ This repository already carries the long-standing open item `S11 Branch protecti
 [docs/V2-ACCEPTANCE-MATRIX.md](V2-ACCEPTANCE-MATRIX.md), recorded as a 404 on 2026-11-08. It was still a 404
 on 2026-11-30. Its status is unchanged: blocked on owner action.
 
+## Identifier namespaces
+
+Three `A`-prefixed namespaces exist and are easy to confuse. Always write them as shown:
+
+| Written | Means | Lives in |
+| --- | --- | --- |
+| `A01`–`A15` | A mandatory release-acceptance row | [release acceptance](validation/RELEASE-ACCEPTANCE.md) |
+| `A-01`–`A-15` | An accepted risk | [docs/SECURITY.md](SECURITY.md), "Accepted, with reasons" |
+| `ADR 0001`–`0009` | A decision record | [docs/decisions/](decisions/README.md) |
+
+`docs/SECURITY.md` currently has duplicate `A-12` and `A-13` entries and an out-of-sequence `A-11`, so an
+accepted-risk citation is presently ambiguous. Recorded as M10.
+
 ## Terminology
 
 | Term used in planning material | Term used in this repository | Note |
 | --- | --- | --- |
 | Environment group | **Resource group** | Same concept. `resource group` is the implemented and documented term; `environment group` appears nowhere in the codebase. Use "resource group". |
-| Model Orc | **Model routing** (`packages/task-router`, `packages/model-eval`, `services/epaperclip/src/task-router-*.ts`, internally "Jev") | Routing and model-selection components that exist today. Not a second orchestrator, which this project has explicitly decided against. |
+| Model Orc | **Model routing** (`packages/task-router`, `packages/model-eval`, `services/epaperclip/src/task-router-*.ts`, internally "Jev") | Routing and model-selection components that exist today. Not a second orchestrator, which this project has explicitly decided against. Distinct again from the **Router** ([docs/ROUTER.md](ROUTER.md)), which fronts model connections and walks an operator-curated fallback chain; see M11. |
 | ACP container lifecycle | **ACP lane** plus **agent containers** | Two separate things. ACP is the Agent Client Protocol lane for talking to a harness; agent containers are the Proxmox LXC lifecycle. See [ADR 0005](decisions/0005-model-routing-and-acp-terminology.md). |
 
 ## Document map and migration

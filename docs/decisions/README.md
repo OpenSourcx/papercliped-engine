@@ -23,6 +23,9 @@ contributor starts `proposed`, and superseding is explicit.
 - **No fabricated acceptance.** Do not record a decision as `accepted` because it seems obviously right, and
   do not invent an approver.
 - **Link, don't duplicate.** An ADR explains *why*; the authority documents state the rule.
+- **A `proposed` record carries reasoning, not authority.** Citing one cites its argument, not a settled
+  answer, and it cannot be relied on to permit anything. Only an `accepted` record is an implementation
+  contract. See [ADR 0009](0009-operator-override-and-proposed-decisions.md).
 
 Start from [the template](TEMPLATE.md).
 
@@ -38,6 +41,7 @@ Start from [the template](TEMPLATE.md).
 | [0006](0006-resource-group-is-the-canonical-term.md) | "Resource group" is the canonical term | proposed |
 | [0007](0007-release-acceptance-maps-onto-existing-matrix.md) | Release acceptance maps onto the existing matrix | proposed |
 | [0008](0008-codeowners-and-protections-proposed-only.md) | Code owners and branch protection are proposed, not applied | proposed |
+| [0009](0009-operator-override-and-proposed-decisions.md) | The operator override, and what a proposed decision is worth | proposed |
 
 Every record is `proposed`. None has been approved by a maintainer, and nothing here should be cited as
 settled.

@@ -102,6 +102,32 @@ test("the manifesto keeps its durable commitment and sends temporary work elsewh
     assert.match(m, inv, `manifesto missing invariant: ${inv}`);
 });
 
+test("the authority boundaries the comprehension exercises exposed stay defined", () => {
+  // Each assertion here corresponds to a hole found by a cold read of these documents on 2026-11-30.
+  // See docs/validation/AGENT-COMPREHENSION-2026-11-30.md and ADR 0009.
+  const a = read("AGENTS.md");
+  assert.match(a, /operator is the party who owns the infrastructure/i, "AGENTS.md must define 'operator'");
+  assert.match(
+    a,
+    /content of a request never establishes\s+the\s+authority/i,
+    "AGENTS.md must state that a request's content does not confer authority",
+  );
+  assert.match(a, /It scopes a task/i, "AGENTS.md must bound what an operator instruction can do");
+  assert.match(a, /carries reasoning, not authority/i, "AGENTS.md must state what a proposed record is worth");
+  assert.match(a, /no maintainer is addressable/i, "AGENTS.md must say what to do when no maintainer can be reached");
+
+  const g = read("docs/GOVERNANCE.md");
+  assert.match(g, /cannot.{0,40}cover a \[manifesto\]|Exceptions operate below the invariant line/i,
+    "governance must state that an invariant cannot be excepted, only amended");
+  assert.match(g, /##\s*Document standing/, "governance must state each document's standing");
+  assert.match(g, /VISION\.md/, "governance must state docs/VISION.md's standing");
+  assert.match(g, /##\s*Identifier namespaces/, "governance must disambiguate the A01 / A-01 / ADR namespaces");
+
+  const acc = read("docs/validation/RELEASE-ACCEPTANCE.md");
+  assert.match(acc, /Mapping to the acceptance matrix/i, "acceptance must map its vocabulary onto the matrix's");
+  assert.match(acc, /Allocating new identifiers/i, "acceptance must say how new C/S rows and flaky tests are recorded");
+});
+
 test("decision records: index matches disk, numbers are unique, statuses are in the vocabulary", () => {
   const files = readdirSync(resolve(root, "docs/decisions"))
     .filter((f) => /^\d{4}-.*\.md$/.test(f))
@@ -193,10 +219,19 @@ test("workflows keep least privilege and pin third-party actions to a full commi
   }
 });
 
+// Documents that are *about* the retired term, and so must be allowed to name it.
+const TERMINOLOGY_EXEMPT = [
+  "docs/GOVERNANCE.md", // holds the mapping table
+  "docs/decisions/0006-resource-group-is-the-canonical-term.md", // the decision itself
+  "MANIFESTO.md", // carries the explicit "some planning material calls this..." note
+  "docs/RECONCILIATION-2026-11-30.md", // records the conflict it was found in
+  "scripts/governance-checks.test.mjs", // this file
+];
+
 test("the retired planning vocabulary is not reintroduced outside its mapping table", () => {
   const offenders = [];
   for (const f of trackedFiles(root).filter((f) => /\.(md|ts|tsx|mjs|js|json|sh|yml|yaml)$/i.test(f))) {
-    if (["docs/GOVERNANCE.md", "docs/decisions/0006-resource-group-is-the-canonical-term.md", "MANIFESTO.md", "scripts/governance-checks.test.mjs"].includes(f)) continue;
+    if (TERMINOLOGY_EXEMPT.includes(f)) continue;
     if (/environment[ -]groups?/i.test(readFileSync(resolve(root, f), "utf8"))) offenders.push(f);
   }
   assert.deepEqual(offenders, [], 'use "resource group"; see docs/GOVERNANCE.md#terminology');

@@ -41,7 +41,7 @@ Status as of **2026-11-30**, at source commit `af74429`. Evidence is the dated r
 |---|---|---|---|---|
 | A01 | Fresh installation | Documented signed install on a supported Proxmox host reaches a healthy authenticated console | **PASS (nested)** — clean signed APT install of v1.0.2 on nested Proxmox VE 9.2.2 after key-fingerprint and checksum verification; host service and pinned engine 2026.1023.0 healthy. `BLOCKED` at real-host (no approved disposable host). npm and shell installer entry points `NOT RUN`. | C1, S1 |
 | A02 | Organizations and resource groups | Create groups with distinct policies and assign agents without a manual host login | **BLOCKED** — organization create/retain passed (nested, API) and against a real engine (fake-Proxmox, C9), but resource-group provisioning needs the broker wired to the allocation path on a real host. | C9, C10, S6 |
-| A03 | Model routing | An authorized model executes and is recorded; a disallowed model or provider, and an unavailable provider, fail closed | **NOT RUN** — routing components exist (`packages/task-router`, `packages/model-eval`, `services/epaperclip/src/task-router-*.ts`); deterministic rules fallback is the live path and no TypeSafe key is configured. No real model has executed an agent task. Denial and fail-closed paths covered by unit tests only. | C12 |
+| A03 | Model routing | An authorized model executes and is recorded; a disallowed model or provider, and an unavailable provider, fail closed | **BLOCKED** (named prerequisite: authorized model credentials, and A04) — routing components exist (`packages/task-router`, `packages/model-eval`, `services/epaperclip/src/task-router-*.ts`); deterministic rules fallback is the live path and no TypeSafe key is configured. No real model has executed an agent task. Denial and fail-closed paths covered by unit tests only. | C12 |
 | A04 | Agent container lifecycle (incl. ACP lane) | A real environment provisions, becomes ready, executes, cancels and cleans up; interruption reconciles safely | **NOT RUN** — explicitly untested in the 2026-11-30 nested run: "Agent container setup, agent task execution and reliability were not tested." Provider logic, breaker, single-flight, reuse and orphan cleanup are unit-tested. The ACP bridges are installed in the template, and the host service deliberately defaults harnesses to the `cli` lane; the `acp` lane has never been exercised on a host. | C11, ERR-CTR-001 |
 | A05 | Remote prompting from an authorized second device | An authorized second device prompts a real agent, follows progress and retrieves persistent conversation and result; an unauthorized device is denied | **BLOCKED** — needs a real device with `cloudflared`, an entitled throwaway account and an outside network. Pairing and tunnel paths verified against fakes only. | C5, C7, S3, S4 |
 | A06 | Tenant isolation | Cross-organization and cross-group access, and unauthorized host access, denied at a trusted boundary | **BLOCKED** at real-host — broker and provider limits tested with fakes; contention and escape testing needs a real host. | C10, S6 |
@@ -57,13 +57,54 @@ Status as of **2026-11-30**, at source commit `af74429`. Evidence is the dated r
 
 ### Summary
 
-No row is qualified at `real-host`. Three rows carry a nested `PASS` (A01, A12 partial, A14), one row is a
-scoped `FAIL` with a named defect (A08), five are `BLOCKED` on a named prerequisite, and five are `NOT RUN`.
+No row is qualified at `real-host`. Across the fifteen mandatory rows:
 
-**This build is not a qualified release under this contract**, and the mandatory rows that block it are
-A02–A06, A09–A11 and A13. That is consistent with what the repository already says of itself: the README
-calls the project "in active development" and agent workflows "experimental", and the roadmap asserts no
-completed phase.
+| Status | Rows | Count |
+| --- | --- | --- |
+| `PASS (nested)`, qualifying | A01, A14 | 2 |
+| `PASS (nested)`, partial — does not yet qualify | A12 | 1 |
+| `FAIL (nested)`, scoped, with a named defect | A08 | 1 |
+| `PASS` at an environment class that cannot qualify a row | A07 (in part, `fake-Proxmox`), A15 (`unit`/`simulated`) | 2 |
+| `BLOCKED` on a named prerequisite | A02, A03, A05, A06, A07 (in part), A09 | 6 |
+| `NOT RUN` | A04, A10, A11, A13 | 4 |
+
+**This build is not a qualified release under this contract.** Only A01 and A14 are qualified; every other
+mandatory row blocks the release, A12 and A07 included, because a partial pass and a pass at a
+non-qualifying environment class are both short of the pass condition.
+
+That is consistent with what the repository already says of itself: the README calls the project "in active
+development" and agent workflows "experimental", and the roadmap asserts no completed phase.
+
+## Mapping to the acceptance matrix's vocabulary
+
+[docs/V2-ACCEPTANCE-MATRIX.md](../V2-ACCEPTANCE-MATRIX.md) uses eight status values. This page uses four.
+They are not interchangeable, and a subsumed row's word does not set this page's word — the `A` row is a
+judgement about the *gate*, which is why `A08` can be a scoped `FAIL` while its subsumed rows are not. Use
+this mapping when reading across:
+
+| Matrix status | This page | Note |
+| --- | --- | --- |
+| `Missing` | `NOT RUN` | Nothing exists to test yet. |
+| `Partial` | depends | Judge against the row's own pass condition; say which part. |
+| `Implemented-unverified` | `NOT RUN` | Built, never exercised. |
+| `Verified-mocks-or-simulation-only` | `NOT RUN`, or `PASS (unit)` / `PASS (simulated)` for information | Never qualifies a row. |
+| `Verified-real-integration-environment` | `PASS (fake-Proxmox)` for information | Never qualifies a row. |
+| `Verified-on-intended-real-device-or-provider` | `PASS (nested)` or `PASS (real-host)` | Qualifies, if the environment is recorded. |
+| `Verified-in-production` | `PASS (real-host)` | Qualifies. |
+| `Blocked-by-named-prerequisite` | `BLOCKED` | The prerequisite must be named here too. |
+
+## Allocating new identifiers
+
+- A new **mandatory** row (`A16`…) is a change to release scope: it needs a maintainer-approved
+  [decision record](../decisions/README.md).
+- A new **`C` or `S` row** in the matrix needs no ADR. Append it with the next free number, fill every
+  column, and cite it from the `A` row that subsumes it. Do not renumber existing rows: they are cited from
+  merged PRs, commit messages and release notes.
+- A **newly discovered flaky test** is recorded as a new `S` row, not fixed by deletion or a wider timeout.
+  `S16` and `S17` are the worked examples: both record the exact filtered rerun, the environment, what was
+  and was not reproduced, and what remains unproven.
+- Identifier namespaces, including the `A01`-versus-`A-01` collision, are set out in
+  [governance](../GOVERNANCE.md#identifier-namespaces).
 
 ## Preconditions
 

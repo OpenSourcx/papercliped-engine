@@ -102,6 +102,14 @@ Not caused by the package; found while reconciling.
 | N3 | "Companies" vs "organizations" | source | `docs/VISION.md` says "companies" throughout; newer documents and `docs/ORGS.md` say "organizations"; both appear in code and commit messages | **Not changed** — touches user-visible strings. Raised as M5 |
 | N4 | `docs/ARCHITECTURE.md` marked "Status: draft" | source | Line 3, while the document is cited as authoritative by `README.md` and `docs/README.md` | **Not changed.** Raised as M6 |
 | N5 | Broker deployment state | source + intent | `docs/ARCHITECTURE.md` lists `epaperclip-broker` as "(planned on the host)" and the trust model asserts "Only the broker holds the Proxmox token" as present tense | Noted. Bears directly on `A02`/`A06`; both are `BLOCKED` partly for this reason |
+| N7 | **The canonical security policy contradicts shipped behaviour about Pin.** `docs/SECURITY.md:77` lists as an enforced control: "Pin never changes anything itself: action tools only propose". `docs/PIN.md:49-60` documents five permission modes, three of which (**Accept edits**, **Auto**, **Bypass permissions**) execute at once, Bypass "deletes included" | source vs source | Verified in both files | **Not changed** — amending an enforcement claim in the security policy is a maintainer decision. Raised as **M9** |
+| N8 | **Duplicate accepted-risk IDs in `docs/SECURITY.md`.** `A-12` at lines 203 and 208; `A-13` at 204 and 209; `A-11` out of sequence at 207 | source | `grep` counts two occurrences each of `A-12` and `A-13` | **Not changed.** Raised as **M10**. A namespace table was added to [governance](GOVERNANCE.md#identifier-namespaces) so a citation can at least be disambiguated in prose |
+| N9 | **The Router's fallback chain reads as model substitution.** `docs/ROUTER.md:65`: "So Claude Code, which always names a Claude model, is still answered by DeepSeek or a local model when Anthropic isn't connected." The reconciliation — the chain is operator-curated, therefore authorized — is stated in neither `ROUTER.md` nor `AGENTS.md`. `ROUTER.md` is also absent from `docs/README.md` and carries no status label | source vs source | Verified at `docs/ROUTER.md:3`, `:65`, `:79`; zero matches for `ROUTER` in `docs/README.md` | **Not changed.** Raised as **M11**. A contributor reading only `ROUTER.md` could implement automatic provider fallback believing they were compliant |
+| N10 | **Contradiction on agent-container egress.** `docs/PROXMOX-SANDBOX.md:58`: "The provider does not restrict the containers' network … anything stricter … is the operator's policy" — against the isolated bridge, the boot firewall and the management-bridge refusal described in `docs/V1-CLEAN-INSTALL.md:17` | source vs source + observed | Verified in both | **Not changed.** Raised as **M12**. A protected-boundary row for container network policy was added to [governance](GOVERNANCE.md#protected-boundaries) |
+| N11 | **`docs/VISION.md:20`** says the stock Proxmox UI "stays installed **but hidden**", against `MANIFESTO.md`, `docs/ARCHITECTURE.md:121` ("Unchanged, kept as the emergency console") and `docs/INSTALL.md:3` ("It is never changed"). "Hidden" is never defined | source vs source | Verified in all four | **Partly addressed:** `VISION.md`'s standing is now stated (vision, not authority) in [governance](GOVERNANCE.md#document-standing) and [ADR 0009](decisions/0009-operator-override-and-proposed-decisions.md). The product question is **M13** |
+| N12 | **Ceph parity rows marked `done` conflict with the evidence pages.** `docs/PARITY.md` defines `done` as "usable end to end in the console against live Proxmox", while `docs/CLUSTER.md:121-124` says the real Ceph status and OSD-tree shapes have never been seen on real hardware | source vs verified | Verified in both | **Not changed.** Raised as **M14**. This is an honesty-invariant question, not a formatting one |
+| N13 | **The kill switch does not stop Pin.** `docs/SAFETY.md:25`: "Agents are paused … Pin and new organization setup are not blocked by it" | source | Verified | Noted. Bears on A09 and A12; no document addresses it when discussing widening Pin's autonomy |
+| N14 | **"Only the broker holds the Proxmox token" reads as broader than it is.** `docs/ARCHITECTURE.md:35` says Pin, ePaperclip and agents "cannot reach the hypervisor API directly", while `:119` and `docs/NODE.md:3` describe the host service calling `https://127.0.0.1:8006` as the signed-in user | source | Verified in both | Noted as a wording clarification, not a defect: the broker holds the *token*, the host service uses the *user's ticket*. Both statements are true; the prose does not distinguish them |
 | N6 | Dependabot scope | observed | `.github/dependabot.yml` covers `github-actions` only. The repository has a pnpm workspace, two provider lockfiles (`plugins/proxmox-sandbox`, `plugins/remote-worker`) and `engine/package-lock.json`, none of which are watched; Dependabot **security** updates report `disabled` | Raised as M3 |
 
 ---
@@ -150,10 +158,31 @@ Nothing below was decided or applied here.
 | M6 | Decide whether `docs/ARCHITECTURE.md` remains "draft" | It is cited as authoritative while labelled draft | N4 |
 | M7 | Accept or reject ADRs 0001-0008 | All eight are `proposed`. An agent may author but not approve | [decisions](decisions/README.md) |
 | M8 | Decide the disposition of the 15 open PRs, especially #22 (release plan) and #29 ("needs owner product approval") | #22 holds the file four merged rows cite; #29 is marked as needing product approval by its own author | N2 |
+| M9 | **Reconcile `docs/SECURITY.md`'s Pin claim with `docs/PIN.md`'s permission modes** | The canonical security policy states as *enforced* that Pin only proposes, while three shipped modes execute at once. One of the two is stale, and amending a security enforcement claim is not a contributor's call. Highest-priority item on this list | N7 |
+| M10 | **Fix the duplicate `A-12` / `A-13` accepted-risk IDs** | An accepted-risk citation is currently ambiguous | N8 |
+| M11 | **Decide and document what makes a model or provider "authorized"**, and reconcile `docs/ROUTER.md`'s fallback chain with the no-substitution invariant | `A03`'s pass condition requires a disallowed model to fail closed; no document names the enforcement point, and `ROUTER.md` describes behaviour that reads as substitution. Also: add `ROUTER.md` to `docs/README.md` and give it a status label | N9 |
+| M12 | **Reconcile `docs/PROXMOX-SANDBOX.md`'s "does not restrict the containers' network" with the isolated bridge**, and document the supported way to permit one internal host | The first can be read as licence to widen egress; and an operator with a real need has no sanctioned path | N10 |
+| M13 | **Decide whether the stock console is "hidden" or "unchanged"**, and define what hidden would mean | `docs/VISION.md` and the manifesto disagree, and the difference is an invariant (independent recovery) | N11 |
+| M14 | **Re-grade or re-evidence the Ceph parity rows marked `done`** | `PARITY.md`'s definition of `done` is not met by the evidence `docs/CLUSTER.md` records | N12 |
 
 ---
 
-## H. What this work did not do
+## H. How these were found
+
+Rows N7–N14 and M9–M14 were not found by reading the documents in order. They surfaced from six
+independent, read-only comprehension exercises, each given one realistic issue and no other context, run
+against the governance set added here. All six reached the correct answer; between them they found nine
+defects in the documents this work added — all fixed, see
+[ADR 0009](decisions/0009-operator-override-and-proposed-decisions.md) — and ten pre-existing ones, recorded
+above rather than quietly patched.
+
+Full results, including the issues used and what each session concluded, are in
+[the comprehension report](validation/AGENT-COMPREHENSION-2026-11-30.md). Every claim an exercise made was
+independently verified before being recorded here; one (N9's missing enforcement point, M11) is recorded as a
+question rather than a finding because it rests on an agent's negative search result that was not
+re-verified.
+
+## I. What this work did not do
 
 - No merge, no release, no tag, no publish.
 - No repository setting, protection, ruleset or security feature changed.
