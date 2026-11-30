@@ -6,6 +6,8 @@ Use this page to see what has actually been run, what did not work, and where ou
 
 A read-only preflight identified Proxmox VE 9.2.27. ePaperclip was not installed. The host serves unrelated workloads, and no designated disposable test target was identified. No ePaperclip runtime checks were run as part of this preflight, and no changes were made to the host. In particular, this is **not** an install or compatibility result for Proxmox 9.2.27.
 
+Next: prepare a freshly provisioned isolated VM running nested Proxmox. Package and runtime checks remain blocked until that VM boots and its isolation is verified. Nested results will be marked as such and will not be presented as clean bare-metal results.
+
 ## Historical host observations
 
 APT and dpkg records from an x86_64 Proxmox host show ePaperclip v1.0.0 installed on November 14, 2026. On November 15, package upgrades went through v1.0.1, v1.0.2, and v1.0.3-rc1; the final v1.0.3 package was installed on November 16 and removed and purged on November 22. These records verify package-level install, upgrade, and uninstall events. They do not establish a fresh host, independent signature verification, working runtime after each update, or successful rollback or reinstall.
