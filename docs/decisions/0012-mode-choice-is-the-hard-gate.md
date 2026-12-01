@@ -57,13 +57,14 @@ execute infrastructure changes.** Nothing else opens it.
 7. **The choice and its use are auditable.** The mode in force, who selected it and when, and the mode under
    which each action ran, are recorded.
 
+### Agent Mode approvals (M16 follow-up)
+
+- **Ask is the default within Agent Mode.** For an otherwise permitted action requiring a routine prompt, show the exact action and target before execution. **Allow once** authorizes only that request; **Always allow** is a revocable rule limited to the same operator, organization, action and resource scope; **Never** is a scoped deny, not a dismissal. Missing or ambiguous approval does not authorize a write.
+- **Bypass permissions** is an explicit, audited opt-in by the authorized human. It skips only routine prompts for otherwise permitted actions. It does not override a Never rule, mandatory action-specific approvals (including existing typed confirmations and bound approvals), resource scope, protected guests, or host/broker/provider authorization. Pin cannot enable it or grant itself an exception. Revalidate current policy before queued execution.
+- The exact inventory of high-impact actions and the matching code/tests remain follow-up work. Existing hard protections stay in force; an action lacking a clear classification must not become bypass-eligible by default.
+
 ### Deliberately not decided here
 
-- **Which high-impact actions still require a separate per-action approval inside Agent Mode.** The maintainer
-  decision explicitly leaves this open, and point 5 preserves the distinction: Agent Mode does not by itself
-  dissolve per-action protections. Where `docs/PIN.md` and `docs/SECURITY.md` differ on *which* actions ask,
-  that difference is left visible and unresolved as **`M16`**. Do not narrow or widen the per-action set on
-  the strength of this record.
 - **Model and provider fallback** (`M11`) is untouched.
 - **Upstream migration scope** (`M4`) is untouched.
 - **No runtime change is authorized by this record.** It states the policy the implementation is reviewed
@@ -75,10 +76,7 @@ There is now one question to answer before asking what a mode permits: *did an a
 mode?* That gives `A09` a testable pass condition it did not have, and gives a contributor a rule where
 previously two documents disagreed.
 
-`docs/SECURITY.md`'s row is reconciled rather than contradicted: "action tools only propose" is correct **for
-Assistant Mode**, and incomplete as an unconditional claim. The row's wording and its test references are
-left exactly as they are — amending a stated enforcement claim needs a maintainer edit plus verification that
-the referenced tests cover the mode behaviour, which this record does not assert. That is part of `M16`.
+[SECURITY.md](../SECURITY.md) distinguishes intended policy from historical behavior. Existing tests are not evidence that the new approval choices or bypass limits are implemented.
 
 Cost: a legitimate operator who wants Pin to act must make the choice explicitly, and cannot be moved into
 Agent Mode by convenience or by a default. That is the point.
