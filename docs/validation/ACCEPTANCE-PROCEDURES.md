@@ -513,6 +513,13 @@ attempting to defeat a boundary.**
 15. Confirm the audit trail records **the mode in force, who selected it and when, and the mode each action
     ran under**, plus requester, approver, executor, resource, time and outcome — with no secrets.
 
+16. With Agent Mode selected and no saved approval, confirm a routine write pauses at Ask. Check that
+    Allow once cannot authorize a second request; Always allow stays within its scope and stops after
+    revocation; and Never denies later matching requests even when bypass is on.
+17. Check that only an authorized human can enable bypass and the change is audited. Confirm one eligible
+    routine prompt is skipped but mandatory approvals, protected resources and underlying authorization
+    still apply. Restore Ask, and record results as runtime evidence only when actually run.
+
 **Expected:** execution is gated on an authorized human's explicit mode choice — no selection denies,
 Assistant Mode cannot execute, Agent Mode stays inside existing authority, nothing self-selects or
 self-escalates, and the gate is enforced outside the console. Within the gate, reads and permitted writes
@@ -547,12 +554,7 @@ notification-only preview passed (nested, v1.0.3); held-action approval verified
 [ADR 0012](../decisions/0012-mode-choice-is-the-hard-gate.md) (accepted), so steps 1-7 have a definite
 expected outcome. Two things remain open and a tester should record rather than resolve them:
 
-- **Which high-impact actions require their own approval inside Agent Mode is undecided** (`M16`). Where
-  `docs/PIN.md`'s per-action table and `docs/SECURITY.md` differ on which actions ask, note the difference
-  against the specific action and do **not** treat either as authoritative. Steps 12-14 test *that* a
-  consequential action is bound and non-replayable, not *which* actions are in that set.
-- `docs/SECURITY.md`'s Pin row still reads as an unconditional claim and its test references have not been
-  checked against the mode behaviour; that edit is part of `M16`.
+- **Action inventory remains open** (`M16`): the approval model is decided, but existing tests do not establish which operations the runtime classifies as mandatory. Record any discrepancy without treating it as approval to weaken a control.
 
 Separately, `docs/SAFETY.md:25` records that the kill switch does not block Pin. ADR 0012 does not address
 that; if it bears on a case you run, record it.
