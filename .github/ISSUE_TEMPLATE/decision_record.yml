@@ -1,0 +1,56 @@
+name: Propose a decision (ADR)
+description: Propose a change to trust boundaries, upstream compatibility, state ownership, a public interface, release scope or a manifesto invariant.
+labels: [decision]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Use this to propose a
+        [decision record](https://github.com/OpenSourcx/papercliped-engine/blob/main/docs/decisions/README.md).
+        Anyone may propose one, including an agent. **Only a maintainer may accept one.** A record stays
+        `proposed` until a maintainer approves it and is named in it.
+  - type: input
+    id: title
+    attributes:
+      label: Proposed decision title
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What forces this decision. Separate what a document says, what was intended, what the code does today (with paths), and what has been verified and when.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Each realistic option and why it loses. "Do nothing" counts — say what it costs.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Proposed decision
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security implications
+      description: Trust boundaries touched, and whether this widens, narrows or leaves authority unchanged. Say "none" only if that is true.
+    validations:
+      required: true
+  - type: input
+    id: acceptance
+    attributes:
+      label: Acceptance IDs affected
+      description: A01-A15, and C/S rows. "None" is valid.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Authority
+      options:
+        - label: I am proposing this, not approving it.
+          required: true

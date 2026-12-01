@@ -16,6 +16,9 @@ It also includes **Pin**, an optional assistant and automation interface, and or
 | See what worked and what still needs testing | [Validation and known gaps](docs/validation/README.md) |
 | Find your way around the code or contribute | [Contributor guide](CONTRIBUTING.md) and [repository map](docs/README.md) |
 | Understand permissions or report a security issue | [Security policy and threat model](docs/SECURITY.md) |
+| Understand what this project promises and refuses | [Manifesto](MANIFESTO.md) |
+| Contribute as an AI agent, or configure one | [Repository instructions](AGENTS.md) |
+| Know who decides what, and what blocks a release | [Governance](docs/GOVERNANCE.md) and [release acceptance](docs/validation/RELEASE-ACCEPTANCE.md) |
 
 A working demo or passing CI run does not validate installation on your host. Start on a spare test node and keep the stock console available. For an existing installation, read the [backup](docs/BACKUP.md) and [upgrade](docs/UPGRADING.md) guides before making changes.
 

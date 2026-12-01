@@ -1,5 +1,29 @@
 # Router
 
+> **Status: shipped behaviour, with one contested point. Read this before changing anything here.**
+>
+> **Verified current behaviour.** The Router walks an operator-curated fallback chain: "the Router picks a
+> connection, translates between the two formats when needed, and moves down the fallback chain when a
+> service is busy, out of credit or down" (below), and "Claude Code, which always names a Claude model, is
+> still answered by DeepSeek or a local model when Anthropic isn't connected"
+> ([Choosing a connection](#choosing-a-connection)). The chain is configured by an administrator; keys stay in the
+> vault.
+>
+> **Proposed requirement that this meets or conflicts with, depending on a decision not yet taken.**
+> [MANIFESTO.md](../MANIFESTO.md#non-negotiable-principles) invariant 5 and
+> [AGENTS.md](../AGENTS.md#must-not) forbid *unauthorized model substitution*: "Never silently swap in a
+> different model, provider or account because the authorized one was unavailable, rate-limited or
+> unconfigured." If every member of the chain counts as operator-authorized, the Router already complies and
+> the documents should say so. If authorization is per-request rather than per-chain, it does not.
+>
+> **This is unresolved and is a maintainer decision:**
+> [M11](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required). Until it is decided:
+> **do not widen fallback behaviour, and do not add automatic provider selection**, on the strength of this
+> page. A contributor asked to "fall back to whichever provider is available" should escalate rather than
+> implement — see [AGENTS.md](../AGENTS.md#authority-and-conflict-handling). Acceptance row
+> [`A03`](validation/ACCEPTANCE-PROCEDURES.md#a03-model-routing-gate-g1-model-orc) records the same
+> uncertainty for whoever tests it.
+
 The Router puts every model connection on this device behind one local address. Agents and scripts send requests in their own format, OpenAI's Chat Completions or Anthropic's Messages, with a Router key. The Router picks a connection, translates between the two formats when needed, and moves down the fallback chain when a service is busy, out of credit or down. Provider keys stay in the vault, and no client ever holds one.
 
 It runs inside the ePaperclip host service (`epaperclip.service`), on its own listener. It starts and updates with everything else; nothing extra to install.
