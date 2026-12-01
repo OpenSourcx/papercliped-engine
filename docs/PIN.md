@@ -64,15 +64,11 @@ Limits: while nobody is signed in nothing is collected for them; on their next s
 >   protections below — typed confirmations, bound approvals, protected guests, resource-group scope and
 >   Proxmox permissions all still apply inside Agent Mode.
 >
-> **Still open, and deliberately so: *which* high-impact actions require their own approval inside Agent
-> Mode.** The decision above does not settle that, and the per-action table below is **not** authorized to
-> be widened or narrowed on the strength of it. Where this page and
-> [SECURITY.md](SECURITY.md) differ on which actions ask, the difference is left visible as
-> **[M16](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**.
->
-> **How the security policy's row now reads.** [SECURITY.md](SECURITY.md)'s "Pin never changes anything
-> itself: action tools only propose" is correct **for Assistant Mode** and incomplete as an unconditional
-> claim. Its wording and test references are left exactly as they are, pending the maintainer edit in `M16`.
+> **Target approval behavior (not shipped or verified by this PR).** In Agent Mode, Ask is the default:
+> **Allow once**, **Always allow** within a revocable scope, or **Never** for that scope. An authorized
+> human can explicitly opt into **Bypass permissions** for routine prompts only. Bypass cannot override
+> a Never rule, a mandatory action-specific approval, a protected resource, or an underlying permission.
+> See [ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md) for the policy and the remaining action inventory.
 >
 > **Verified current behaviour of the modes below (2026-11-30).** Three of the five execute at once —
 > **Accept edits** (safe actions), **Auto** (everything except what cannot be undone) and **Bypass
@@ -84,6 +80,8 @@ Limits: while nobody is signed in nothing is collected for them; on their next s
 >
 > Also unchanged: [SAFETY.md](SAFETY.md) records that the kill switch does not block Pin. ADR 0012 does not
 > address that, and it remains an open gap.
+
+The table below describes historical behavior, not the target approval policy above.
 
 In Agent mode Pin does the work, not just a checklist. It has real action tools, and each person chooses how much runs on its own (Pin's page, Agent mode, "What Pin may do on its own"; saved per person as `permission`):
 
