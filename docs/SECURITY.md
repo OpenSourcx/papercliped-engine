@@ -84,7 +84,7 @@ The engine listens on host loopback in authenticated mode, so an agent container
 > governs execution. Assistant Mode only advises or proposes infrastructure changes. In Agent Mode the
 > default is Ask, with Allow once, Always allow within scope, or Never. Human-enabled bypass skips only
 > routine prompts and cannot override denies, mandatory approvals, or underlying access controls.
-> **Still open (M16):** the exact inventory of high-impact actions requiring separate approval.
+> **Still open (M16):** the maintainer decision on the exact inventory of high-impact actions requiring separate approval.
 > Runtime evidence is still required under [A09](validation/ACCEPTANCE-PROCEDURES.md#a09-pin-gate-g4)
 > and [A07](validation/ACCEPTANCE-PROCEDURES.md#a07-policy-enforcement-and-revocation-gate-g3).
 >
