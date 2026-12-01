@@ -68,6 +68,7 @@ Limits: while nobody is signed in nothing is collected for them; on their next s
 > **Allow once**, **Always allow** within a revocable scope, or **Never** for that scope. An authorized
 > human can explicitly opt into **Bypass permissions** for routine prompts only. Bypass cannot override
 > a Never rule, a mandatory action-specific approval, a protected resource, or an underlying permission.
+> **Still open (M16):** the exact inventory of high-impact actions requiring separate approval.
 > See [ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md) for the policy and the remaining action inventory.
 >
 > **Verified current behaviour of the modes below (2026-11-30).** Three of the five execute at once —
