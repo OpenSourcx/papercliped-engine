@@ -63,7 +63,7 @@ execute infrastructure changes.** Nothing else opens it.
 - **Bypass permissions** is an explicit, audited opt-in by the authorized human. It skips only routine prompts for otherwise permitted actions. It does not override a Never rule, mandatory action-specific approvals (including existing typed confirmations and bound approvals), resource scope, protected guests, or host/broker/provider authorization. Pin cannot enable it or grant itself an exception. Revalidate current policy before queued execution.
 - The exact inventory of high-impact actions and the matching code/tests remain follow-up work. Existing hard protections stay in force; an action lacking a clear classification must not become bypass-eligible by default.
 
-### Other open decisions
+### Deliberately not decided here
 
 - **Model and provider fallback** (`M11`) is untouched.
 - **Upstream migration scope** (`M4`) is untouched.
