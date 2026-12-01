@@ -159,7 +159,8 @@ Nothing below was decided or applied here.
 | M6 | Decide whether `docs/ARCHITECTURE.md` remains "draft" | It is cited as authoritative while labelled draft | N4 |
 | M7 | Accept or reject ADRs 0001-0008 | All eight are `proposed`. An agent may author but not approve | [decisions](decisions/README.md) |
 | M8 | Decide the disposition of the 15 open PRs, especially #22 (release plan) and #29 ("needs owner product approval") | #22 holds the file four merged rows cite; #29 is marked as needing product approval by its own author | N2 |
-| M9 | **Reconcile `docs/SECURITY.md`'s Pin claim with `docs/PIN.md`'s permission modes** | The canonical security policy states as *enforced* that Pin only proposes, while three shipped modes execute at once. One of the two is stale, and amending a security enforcement claim is not a contributor's call. Highest-priority item on this list | N7 |
+| ~~M9~~ | ~~**Reconcile `docs/SECURITY.md`'s Pin claim with `docs/PIN.md`'s permission modes**~~ | **DECIDED 2026-12-01 by Miah** — [ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md), accepted. A human's explicit choice between Assistant Mode and Agent Mode is the hard gate on Pin execution: Assistant Mode may advise or propose but not execute; Agent Mode executes only within authority already granted, enforced independently of the console; nothing self-selects, self-escalates or falls back silently to a more privileged mode; a missing or unreadable selection denies. The choice is a gate, not a grant, and does not remove action-specific protections. **One part remains open as M16.** | N7 |
+| **M16** | **Decide which high-impact actions require their own approval inside Agent Mode**, and amend `docs/SECURITY.md`'s Pin row accordingly | Carved out of M9 by the maintainer and deliberately left open. ADR 0012 settles *whether* Pin may execute, not *which* actions still ask. Where `docs/PIN.md`'s per-action table and `docs/SECURITY.md` differ, the difference is preserved and visible in both. The security row's wording and its test references also need a maintainer edit **plus** verification that the referenced tests cover the mode behaviour — neither is asserted here | N7 |
 | M10 | **Fix the duplicate `A-12` / `A-13` accepted-risk IDs** | An accepted-risk citation is currently ambiguous | N8 |
 | M11 | **Decide and document what makes a model or provider "authorized"**, and reconcile `docs/ROUTER.md`'s fallback chain with the no-substitution invariant | `A03`'s pass condition requires a disallowed model to fail closed; no document names the enforcement point, and `ROUTER.md` describes behaviour that reads as substitution. Also: add `ROUTER.md` to `docs/README.md` and give it a status label | N9 |
 | M12 | **Reconcile `docs/PROXMOX-SANDBOX.md`'s "does not restrict the containers' network" with the isolated bridge**, and document the supported way to permit one internal host | The first can be read as licence to widen egress; and an operator with a real need has no sanctioned path | N10 |
@@ -205,7 +206,38 @@ The warnings state verified current behaviour against the proposed requirement a
 decision. **They resolve nothing**, change no setting, and alter no enforcement claim — the contested rows
 and sections are left exactly as they were.
 
-## J. What this work did not do
+## J. Maintainer decision recorded, 2026-12-01
+
+`M9` was decided by Miah and recorded as
+[ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md), **accepted** — the first accepted record in this
+repository, and the first time the authority order's "architecture and **accepted** decision records" tier
+has anything in it.
+
+**The decision.** A human's explicit choice between Assistant Mode and Agent Mode is the hard gate on
+whether Pin may execute an infrastructure change. Assistant Mode may advise or propose but not execute.
+Agent Mode may execute only within authority already granted, enforced independently of the UI. Pin, model
+output, an automation, a connected app or another agent may not opt itself in, change the mode, acquire
+privileges or fall back silently to a more privileged mode, and a missing, invalid or unreadable selection
+denies execution rather than resolving to the more capable mode. The choice is a gate on execution, not a
+grant of authority: it is not root, and it does not remove the action-specific protections that apply inside
+Agent Mode.
+
+**Aligned:** [MANIFESTO.md](../MANIFESTO.md#pin-is-a-governed-infrastructure-operator) (a strengthening,
+approved by the named maintainer, consistent with the manifesto's own amendment rule);
+[AGENTS.md](../AGENTS.md) MUST and MUST NOT; [PIN.md](PIN.md) and [SECURITY.md](SECURITY.md) notices;
+`A09` and `A07` pass conditions and procedures, with defensive coverage of no selection, unauthorized
+selection, allowed transitions, scope, revocation and audit evidence; and checks that assert the gate stays
+stated and stays a gate rather than a grant.
+
+**Deliberately left open and visible:** `M16` — which high-impact actions require their own approval inside
+Agent Mode, and the consequent edit to `docs/SECURITY.md`'s Pin row. Where that policy's row and
+`docs/PIN.md`'s per-action table differ, the difference is preserved in both documents rather than resolved.
+`M11` (model and provider fallback) and `M4` (migration scope) are untouched.
+
+**Not asserted:** that the code enforces any of this. ADR 0012 states the policy the implementation is
+reviewed against; whether it holds is `A09` (`BLOCKED`) and `A07`, and no acceptance status changed.
+
+## K. What this work did not do
 
 - No merge, no release, no tag, no publish.
 - No repository setting, protection, ruleset or security feature changed.

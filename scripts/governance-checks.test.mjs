@@ -283,19 +283,70 @@ test("the repository map is discoverable and carries what a newcomer needs", () 
 });
 
 test("contributor warnings point at the contested documents rather than resolving them", () => {
+  // M9 was decided on 2026-12-01 by ADR 0012; what remains open from it is M16.
   for (const [file, decision] of [
-    ["docs/PIN.md", "M9"],
+    ["docs/PIN.md", "M16"],
     ["docs/ROUTER.md", "M11"],
-    ["docs/SECURITY.md", "M9"],
+    ["docs/SECURITY.md", "M16"],
   ]) {
     const body = read(file);
-    assert.match(body, new RegExp(decision), `${file} must point at maintainer decision ${decision}`);
-    assert.match(body, /maintainer decision|Maintainer decision/i, `${file} must say the question is a maintainer decision`);
+    assert.match(body, new RegExp(decision), `${file} must point at the open maintainer decision ${decision}`);
+    assert.match(body, /maintainer decision|Maintainer decision|product decision/i, `${file} must say the question is a maintainer decision`);
   }
   // The security policy must warn against publishing exploit detail, and record the reporting gap.
   const sec = read("docs/SECURITY.md");
   assert.match(sec, /Never include exploit detail/i, "the policy must warn against publishing exploit detail");
   assert.match(sec, /no working private channel/i, "the policy must record that private reporting is disabled");
+});
+
+test("the accepted mode gate stays stated, and stays a gate rather than a grant", () => {
+  // ADR 0012, accepted 2026-12-01: a human's explicit mode choice is the hard gate on Pin execution.
+  const adr = "docs/decisions/0012-mode-choice-is-the-hard-gate.md";
+  assert.ok(existsSync(resolve(root, adr)), `missing ${adr}`);
+  const d = read(adr);
+  assert.match(d, /^-\s*\*\*Status:\*\*\s*accepted\s*$/m, "ADR 0012 must be accepted");
+  assert.doesNotMatch(d, /\*\*Approving maintainer:\*\*\s*_none yet_/, "an accepted record must name its approver");
+
+  // The gate must be stated in the manifesto and in the agent instructions.
+  for (const [file, label] of [["MANIFESTO.md", "manifesto"], ["AGENTS.md", "agent instructions"]]) {
+    const body = read(file);
+    assert.match(body, /Assistant Mode/, `${label} must name Assistant Mode`);
+    assert.match(body, /Agent Mode/, `${label} must name Agent Mode`);
+    assert.match(body, /hard gate/i, `${label} must call the mode choice the hard gate`);
+    assert.match(body, /denies\s+execution|\*\*denies\*\*\s+execution/i, `${label} must state that a missing or unreadable selection denies`);
+    assert.match(body, /gate,?\s+not a grant|gate on execution,\s+not a grant/i, `${label} must state the choice is a gate, not a grant`);
+  }
+  // No self-selection or silent escalation.
+  const a = read("AGENTS.md");
+  assert.match(a, /No self-selected mode, and no silent escalation/i, "AGENTS.md must forbid self-selection and silent escalation");
+
+  // The per-action question must stay visibly open, and must not be presented as settled.
+  const recon = read("docs/RECONCILIATION-2026-11-30.md");
+  assert.match(recon, /\bM16\b/, "the register must carry the open per-action question as M16");
+  for (const f of ["docs/PIN.md", "docs/SECURITY.md"])
+    assert.match(read(f), /[Ss]till open/, `${f} must keep the per-action approval question visibly open`);
+
+  // A09 and A07 must carry the mode-gate coverage.
+  const proc = read("docs/validation/ACCEPTANCE-PROCEDURES.md");
+  const blocks = proc.split(/^##\s+(?=A\d{2}\b)/m);
+  const a09 = blocks.find((b) => b.startsWith("A09"));
+  assert.ok(a09, "no A09 procedure");
+  for (const [label, re] of [
+    ["no selection", /\*\*No selection\.\*\*/],
+    ["unauthorized selection", /\*\*Unauthorized selection\.\*\*/],
+    ["no self-selection", /\*\*No self-selection or self-escalation\.\*\*/],
+    ["allowed transitions, scope and revocation", /\*\*Allowed transitions, scope and revocation\.\*\*/],
+    ["enforcement outside the console", /Enforcement is not in the console/],
+    ["audit of the mode in force", /the mode in force/],
+  ])
+    assert.match(a09, re, `A09 procedure is missing mode-gate coverage: ${label}`);
+  const a07 = blocks.find((b) => b.startsWith("A07"));
+  assert.ok(a07, "no A07 procedure");
+  assert.match(a07, /Agent Mode selection/, "A07 must cover revocation of the Agent Mode selection");
+
+  // The accepted decision must not be read as removing per-action protections.
+  assert.match(d, /not a blanket grant/i, "ADR 0012 must state it is not a blanket grant");
+  assert.match(d, /Deliberately not decided here/, "ADR 0012 must record what it does not decide");
 });
 
 test("workflows keep least privilege and pin third-party actions to a full commit SHA", () => {

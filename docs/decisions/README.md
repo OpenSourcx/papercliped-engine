@@ -44,6 +44,10 @@ Start from [the template](TEMPLATE.md).
 | [0009](0009-operator-override-and-proposed-decisions.md) | The operator override, and what a proposed decision is worth | proposed |
 | [0010](0010-model-orc-label-and-gate-sequencing.md) | "Model Orc" is the project label for completing and verifying model orchestration | proposed |
 | [0011](0011-dedicated-repository-map.md) | A dedicated, discoverable repository map | proposed |
+| [0012](0012-mode-choice-is-the-hard-gate.md) | A human's mode choice is the hard gate on Pin execution | **accepted** |
 
-Every live record is `proposed`: none has been approved by a maintainer, and nothing here should be cited as
-settled. One record (0005) is `superseded` and kept for the trail.
+One record is **`accepted`**: [0012](0012-mode-choice-is-the-hard-gate.md), a maintainer product decision,
+which is therefore an implementation contract at its place in
+[the authority order](../../AGENTS.md#authority-and-conflict-handling). Records 0001-0004 and 0006-0011 are
+`proposed`: they carry reasoning, not authority, and should not be cited as settled. One record (0005) is
+`superseded` and kept for the trail.

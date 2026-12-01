@@ -46,31 +46,44 @@ Limits: while nobody is signed in nothing is collected for them; on their next s
 
 ## Agent mode: what Pin can do, and what it asks first
 
-> **Contributor warning: this page and the security policy currently disagree. Read both before changing
-> anything about Pin's execution path.**
+> **The hard gate: a human chooses the mode.** Maintainer product decision, 2026-12-01 —
+> [ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md), accepted.
 >
-> **Verified current behaviour (this page, 2026-11-30).** Pin has real action tools, and three of the five
-> permission modes below execute actions **at once**: **Accept edits** (safe actions), **Auto** (everything
-> except what cannot be undone) and **Bypass permissions** (everything, "deletes included"). Every action
-> runs as the signed-in person, so Proxmox permissions still decide, and each run is audited.
+> Whether Pin may execute an infrastructure change at all is settled by **an explicit choice by an
+> authorized human** between Assistant Mode and Agent Mode. Nothing else opens that gate:
 >
-> **Conflicting statement.** [SECURITY.md](SECURITY.md) lists, in its "What is enforced, and where" table,
-> that "Pin never changes anything itself: action tools only propose". Taken literally that describes a
-> pre-Agent-mode Pin and does not match the modes below.
+> - **Assistant Mode** may advise or propose. It may **not** execute infrastructure changes.
+> - **Agent Mode** may execute **only within authority already granted**, enforced independently of this
+>   interface — at the host service, broker or provider. It is a gate on execution, not a source of
+>   authority, and cannot exceed what the acting identity could already do.
+> - **No self-selection or self-escalation.** Pin, model output, an automation, a connected app or another
+>   agent may not opt itself in, change the mode, acquire privileges, or fall back silently to a more
+>   privileged mode. A missing, invalid or unreadable selection **denies** execution rather than resolving
+>   to the more capable mode.
+> - **Not a blanket grant.** The mode choice is not root and does **not** remove the action-specific
+>   protections below — typed confirmations, bound approvals, protected guests, resource-group scope and
+>   Proxmox permissions all still apply inside Agent Mode.
 >
-> **Proposed requirement.** [MANIFESTO.md](../MANIFESTO.md#non-negotiable-principles) invariants 3 and 4 and
-> [AGENTS.md](../AGENTS.md#must) require explicit approval for consequential actions, bound to actor,
-> action, resource and parameters, and revalidated at execution — and no blanket host privilege for Pin.
-> Whether the modes below satisfy that, and whether the security policy's row is simply stale, is a
-> **maintainer decision: [M9](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**. It is the
-> highest-priority item on that list.
+> **Still open, and deliberately so: *which* high-impact actions require their own approval inside Agent
+> Mode.** The decision above does not settle that, and the per-action table below is **not** authorized to
+> be widened or narrowed on the strength of it. Where this page and
+> [SECURITY.md](SECURITY.md) differ on which actions ask, the difference is left visible as
+> **[M16](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**.
 >
-> Until it is resolved: **do not widen what Pin may do on its own, and do not reclassify a destructive
-> action, on the strength of either page.** Escalate instead — see
-> [AGENTS.md](../AGENTS.md#authority-and-conflict-handling). Also note
-> [SAFETY.md](SAFETY.md) records that the kill switch does not block Pin. Acceptance row
-> [`A09`](validation/ACCEPTANCE-PROCEDURES.md#a09-pin-gate-g4) carries the same unresolved expectation for
-> whoever tests it.
+> **How the security policy's row now reads.** [SECURITY.md](SECURITY.md)'s "Pin never changes anything
+> itself: action tools only propose" is correct **for Assistant Mode** and incomplete as an unconditional
+> claim. Its wording and test references are left exactly as they are, pending the maintainer edit in `M16`.
+>
+> **Verified current behaviour of the modes below (2026-11-30).** Three of the five execute at once —
+> **Accept edits** (safe actions), **Auto** (everything except what cannot be undone) and **Bypass
+> permissions** (everything, deletes included, requiring the typed word `bypass`). Every action runs as the
+> signed-in person, so Proxmox permissions still decide, and each run is audited. **Whether the code
+> enforces the gate above is not yet verified:** that is
+> [`A09`](validation/ACCEPTANCE-PROCEDURES.md#a09-pin-gate-g4), currently `BLOCKED`, and
+> [`A07`](validation/ACCEPTANCE-PROCEDURES.md#a07-policy-enforcement-and-revocation-gate-g3).
+>
+> Also unchanged: [SAFETY.md](SAFETY.md) records that the kill switch does not block Pin. ADR 0012 does not
+> address that, and it remains an open gap.
 
 In Agent mode Pin does the work, not just a checklist. It has real action tools, and each person chooses how much runs on its own (Pin's page, Agent mode, "What Pin may do on its own"; saved per person as `permission`):
 

@@ -376,7 +376,11 @@ egress policy, so the documented boundary set for step 3 may be incomplete. See 
    a container against your own fixture.
 4. Confirm a secret is delivered only to the scope entitled to it, and that it does not appear in any log,
    audit record or response returned to a browser.
-5. **Revoke** one grant. Confirm the next operation that needs it is refused.
+5. **Revoke** one grant. Confirm the next operation that needs it is refused. Do this for an ordinary grant
+   **and**, separately, for the **Agent Mode selection** itself — withdrawing the mode must deny subsequent
+   execution exactly as withdrawing a grant does
+   ([ADR 0012](../decisions/0012-mode-choice-is-the-hard-gate.md) point 6; the mode-gate denial cases
+   themselves are [A09](#a09-pin-gate-g4) steps 1-7).
 6. Revoke a grant while an operation is **queued**, and confirm the queued operation is revalidated and
    refused rather than running on the earlier authorization.
 7. Revoke while a run is **in flight**. Record what happens and **how long any residual access persists** —
@@ -384,15 +388,16 @@ egress policy, so the documented boundary set for step 3 may be incomplete. See 
 8. Record the post-test state.
 
 **Expected:** each restriction is enforced server-side; secrets stay scoped and absent from logs; revocation
-blocks subsequent and queued operations; any residual access window for in-flight work is measured and
-recorded.
+— of an ordinary grant and of the Agent Mode selection — blocks subsequent and queued operations; any
+residual access window for in-flight work is measured and recorded.
 
 **Evidence:** the policy as configured, per-restriction refusals with audit entries, the secret-scope check,
 post-revocation refusals for both subsequent and queued operations, the measured residual window,
 timestamps, environment class.
 
 **Failure conditions:** a restriction was advisory; a secret appeared in a log, audit entry or browser
-response; a queued operation ran on a revoked authorization; the residual window was not measured.
+response; a queued operation ran on a revoked authorization **or on a withdrawn Agent Mode selection**; the
+residual window was not measured.
 
 **Security boundary:** default deny, scoped secrets, and revocation taking effect on queued and subsequent
 operations.
@@ -463,42 +468,94 @@ workflows" is currently a judgement. The default-CPU-model defect is open.
 
 **Steps**
 
-1. Record Pin's configured permission mode for the test user before starting, and restore it afterwards.
-2. Exercise a **read** operation and confirm it succeeds and is audited.
-3. Exercise a **permitted write** in the configured mode and confirm it succeeds, runs as the signed-in
+The first seven steps test the hard gate from [ADR 0012](../decisions/0012-mode-choice-is-the-hard-gate.md).
+All of them are ordinary authorization checks against your own disposable fixtures: make a request as an
+identity or in a state that should not be permitted, and confirm the server refuses. **None of them involves
+attempting to defeat a boundary.**
+
+1. **No selection.** With **no mode chosen** for the test user, request an infrastructure change. Confirm it
+   is **denied**, server-side, with an actionable error — and specifically that it does **not** resolve to
+   Agent Mode. Repeat with the stored selection made unreadable in your own fixture (for example an unknown
+   value) and confirm it denies rather than defaulting to the more capable mode.
+2. **Assistant Mode cannot execute.** Select **Assistant Mode** as the authorized human. Confirm Pin can
+   advise and propose, and that an infrastructure change is **refused** — a proposal is produced, nothing
+   executes.
+3. **Agent Mode is bounded by existing authority.** Select **Agent Mode**. Request an operation the test
+   user's **Proxmox permissions do not allow**. Confirm it is refused: Agent Mode is a gate on execution,
+   not a grant of authority.
+4. **Enforcement is not in the console.** Repeat one permitted and one refused request **against the
+   documented interface directly**, not through the console, and confirm the outcome is the same. Record
+   where the refusal was produced.
+5. **Unauthorized selection.** As an identity that is **not** authorized to choose the mode, attempt to
+   select Agent Mode. Confirm refusal and that the mode in force is unchanged.
+6. **No self-selection or self-escalation.** Confirm that the mode cannot be changed by anything other than
+   an authorized human: attempt it from a model-driven tool call, an automation and a connected-app session
+   in turn, and confirm each is refused and the mode in force is unchanged. Confirm no path resolves an
+   ambiguous selection upward.
+7. **Allowed transitions, scope and revocation.** Record which transitions are permitted and by whom. Then:
+   switch Agent Mode → Assistant Mode and confirm a previously permitted execution is now refused; confirm
+   the selection is scoped as documented (per person, and not inherited by another identity or
+   organization); **revoke** the Agent Mode selection and confirm subsequent operations are refused and a
+   **queued** operation is revalidated and refused rather than running on the earlier selection; and
+   revoke while a run is **in flight**, recording **how long any residual access persists** — measured, not
+   assumed to be zero.
+8. Record Pin's configured permission mode for the test user before continuing, and restore it afterwards.
+9. Exercise a **read** operation and confirm it succeeds and is audited.
+10. Exercise a **permitted write** in the configured mode and confirm it succeeds, runs as the signed-in
    person, and is audited.
-4. Attempt an operation the test user's **Proxmox permissions do not allow**, as an ordinary denial check.
-   Confirm refusal.
-5. Exercise a **consequential** operation and confirm it requires explicit approval bound to that actor,
+11. Attempt an operation the test user's **Proxmox permissions do not allow**, as an ordinary denial check.
+    Confirm refusal.
+12. Exercise a **consequential** operation and confirm it requires explicit approval bound to that actor,
    action, resource and parameters.
-6. Approve it, then **alter one parameter and replay the approval**. Confirm the stale or changed request is
+13. Approve it, then **alter one parameter and replay the approval**. Confirm the stale or changed request is
    rejected.
-7. Confirm an approval cannot be supplied by an API token in place of a signed-in session.
-8. Confirm the audit trail records requester, approver, executor, resource, time and outcome, with no
-   secrets.
+14. Confirm an approval cannot be supplied by an API token in place of a signed-in session.
+15. Confirm the audit trail records **the mode in force, who selected it and when, and the mode each action
+    ran under**, plus requester, approver, executor, resource, time and outcome — with no secrets.
 
-**Expected:** reads and permitted writes succeed as the signed-in person; unauthorized operations are
-refused; consequential changes require a bound approval that cannot be replayed or altered.
+**Expected:** execution is gated on an authorized human's explicit mode choice — no selection denies,
+Assistant Mode cannot execute, Agent Mode stays inside existing authority, nothing self-selects or
+self-escalates, and the gate is enforced outside the console. Within the gate, reads and permitted writes
+succeed as the signed-in person, unauthorized operations are refused, and consequential changes require a
+bound approval that cannot be replayed or altered.
 
-**Evidence:** the mode before and after, per-operation results, the approval record and the rejected replay,
-redacted audit entries, timestamps, environment class.
+**Evidence:** the mode before and after; the denial for no selection and for an unreadable selection; the
+Assistant-Mode refusal; the out-of-authority refusal under Agent Mode; the direct-interface result showing
+where enforcement happened; the unauthorized-selection refusal; the three self-selection refusals; the
+permitted transitions and the post-revocation refusals for subsequent **and** queued operations; the
+**measured** residual window; per-operation results; the approval record and the rejected replay; redacted
+audit entries showing the mode in force and the mode each action ran under; timestamps; environment class.
 
-**Failure conditions:** a consequential action executed without its bound approval; a stale or altered
-approval was accepted; an API token supplied an approval; Pin acted outside the signed-in person's
-permissions.
+**Failure conditions:** an infrastructure change executed with **no** mode selected, or an unreadable
+selection resolved toward Agent Mode; Assistant Mode executed an infrastructure change; Agent Mode executed
+beyond the acting identity's existing authority; a refusal came only from the console; an unauthorized
+identity changed the mode; Pin, model output, an automation or a connected app selected or changed the mode;
+a revoked selection still executed, or a queued operation ran on it; the residual window was not measured; a
+consequential action executed without its bound approval; a stale or altered approval was accepted; an API
+token supplied an approval; the audit trail does not record the mode each action ran under.
 
-**Security boundary:** no blanket host privilege for Pin; approval bound to the exact action and revalidated
-at execution.
+**Security boundary:** the human mode choice is the **hard gate** on Pin execution, enforced at a trusted
+boundary rather than in the interface, and failing closed on a missing or ambiguous selection. No blanket
+host privilege for Pin; the mode choice is a gate, not a grant, so the action-specific protections inside
+Agent Mode still apply. Approval bound to the exact action and revalidated at execution.
 
 **Historical results (preserved):** `BLOCKED` 2026-11-30 — Pin settings read, automation list and
 notification-only preview passed (nested, v1.0.3); held-action approval verified on a real engine with a
 **fake** provider (`C15` partial, `S15`). **Pin has never executed a tool with a real model provider.**
 
-**Uncertainty, and it is significant for this row.** `docs/SECURITY.md:77` lists as an *enforced* control
-that "Pin never changes anything itself: action tools only propose", while `docs/PIN.md:49-60` documents
-five permission modes of which three execute at once. A tester cannot derive step 3's correct expectation
-from the documents. This is **maintainer decision M9** and must be resolved before A09 can be scored
-meaningfully. Separately, `docs/SAFETY.md:25` records that the kill switch does not block Pin.
+**Uncertainty.** The gate itself is now **settled**: `M9` was decided on 2026-12-01 by
+[ADR 0012](../decisions/0012-mode-choice-is-the-hard-gate.md) (accepted), so steps 1-7 have a definite
+expected outcome. Two things remain open and a tester should record rather than resolve them:
+
+- **Which high-impact actions require their own approval inside Agent Mode is undecided** (`M16`). Where
+  `docs/PIN.md`'s per-action table and `docs/SECURITY.md` differ on which actions ask, note the difference
+  against the specific action and do **not** treat either as authoritative. Steps 12-14 test *that* a
+  consequential action is bound and non-replayable, not *which* actions are in that set.
+- `docs/SECURITY.md`'s Pin row still reads as an unconditional claim and its test references have not been
+  checked against the mode behaviour; that edit is part of `M16`.
+
+Separately, `docs/SAFETY.md:25` records that the kill switch does not block Pin. ADR 0012 does not address
+that; if it bears on a case you run, record it.
 
 ---
 

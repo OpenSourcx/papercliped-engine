@@ -70,12 +70,31 @@ The engine listens on host loopback in authenticated mode, so an agent container
 
 ## What is enforced, and where
 
-> **Notice added 2026-11-30, unresolved.** The Pin row in this table states that "Pin never changes anything
-> itself: action tools only propose". [PIN.md](PIN.md) documents five Agent-mode permission modes of which
-> three (**Accept edits**, **Auto**, **Bypass permissions**) execute actions at once. One of the two is
-> stale. Amending an enforcement claim in this policy is a maintainer decision and has **not** been made
-> here: **[M9](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**. The row below is left exactly
-> as it was. Do not rely on it, or on `PIN.md`, as the authority on what Pin may execute until M9 is decided.
+> **Notice, updated 2026-12-01. `M9` is decided; one part of it remains open.**
+>
+> **Decided — [ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md), accepted.** Whether Pin may execute
+> an infrastructure change is gated on **an explicit choice by an authorized human** between Assistant Mode
+> and Agent Mode. Assistant Mode may advise or propose but not execute; Agent Mode may execute only within
+> authority already granted, enforced **independently of the console**. Pin, model output, an automation or
+> another agent may not opt itself in, change the mode, acquire privileges, or fall back silently to a more
+> privileged mode, and a missing or unreadable selection denies execution. The choice is a gate, not a
+> grant: it is not root and does not remove action-specific protections.
+>
+> **How to read the Pin row below.** "Pin never changes anything itself: action tools only propose" is
+> correct **for Assistant Mode** and incomplete as an unconditional claim, because
+> [PIN.md](PIN.md) documents three Agent-mode permission modes that execute at once. **The row's wording and
+> its test references are left exactly as they were.** Amending a stated enforcement claim needs a
+> maintainer edit *plus* verification that the referenced tests cover the mode behaviour, and this change
+> asserts neither.
+>
+> **Still open: *which* high-impact actions require their own approval inside Agent Mode** — where this
+> policy and `PIN.md` differ on which actions ask. Left visible and undecided as
+> **[M16](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**. Do not narrow or widen the
+> per-action set on the strength of ADR 0012.
+>
+> **Not verified either way.** ADR 0012 states the policy the implementation is reviewed against. Whether the
+> code enforces it is [`A09`](validation/ACCEPTANCE-PROCEDURES.md#a09-pin-gate-g4) (`BLOCKED`) and
+> [`A07`](validation/ACCEPTANCE-PROCEDURES.md#a07-policy-enforcement-and-revocation-gate-g3).
 >
 > This table also has **no row** for agent-container network policy, although an isolated bridge and a boot
 > firewall are configured on the documented clean-install path: **M12**.

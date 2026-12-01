@@ -93,7 +93,16 @@ denied at a trusted boundary, and that denial is a tested property, not a UI sta
 
 ## Pin is a governed infrastructure operator
 
-Pin is the operator's assistant for running the machine, and it is bound by the same policy as anything else:
+Pin is the operator's assistant for running the machine, and it is bound by the same policy as anything else.
+
+**The hard gate is a human's explicit choice of mode.** An authorized human chooses Assistant Mode or Agent
+Mode, and nothing else opens that gate. **Assistant Mode may advise or propose but may not execute
+infrastructure changes. Agent Mode may execute only within authority already granted, enforced independently
+of the interface.** Pin, model output, an automation or another agent may not opt itself in, change the mode,
+acquire privileges, or fall back silently to a more privileged mode; a missing or unreadable selection denies
+execution rather than resolving to the more capable mode. The choice is a gate on execution, not a grant of
+authority: it is not root, and it does not remove the action-specific protections that apply inside Agent
+Mode. See [ADR 0012](docs/decisions/0012-mode-choice-is-the-hard-gate.md).
 
 - Pin answers questions, gives grounded recommendations, executes operations it is permitted to execute, and
   proposes the rest for approval.

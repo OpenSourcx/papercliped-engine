@@ -90,6 +90,11 @@ private reporting was verified disabled on 2026-11-30.
 - **Fail closed** on missing policy, invalid identity, unavailable isolation, or an unauthorized model.
 - **Require explicit approval** for consequential actions, bound to actor, action, resource and parameters,
   and revalidate authorization at the moment of execution rather than trusting an earlier check.
+- **Treat the human's mode choice as the hard gate on Pin execution.** Assistant Mode advises and proposes;
+  Agent Mode executes only within authority already granted, enforced at a trusted boundary rather than in
+  the interface. A missing, invalid or unreadable mode selection **denies** execution. The choice is a gate,
+  not a grant: the action-specific protections inside Agent Mode still apply
+  ([ADR 0012](docs/decisions/0012-mode-choice-is-the-hard-gate.md), accepted).
 - **Protect credentials.** Scope secrets, keep them out of logs and out of anything returned to a browser,
   and use synthetic data in tests.
 - **Implement the real integration path.** Mocks and fakes are legitimate in unit tests; they are never
@@ -112,6 +117,11 @@ private reporting was verified disabled on 2026-11-30.
   assertion, or widen a timeout to get a passing run. A flaky test is diagnosed and recorded, not removed.
 - **No self-granted exceptions.** Never grant yourself, Pin or an agent broader permission, a new trust
   boundary, or a security exception. Propose it; a maintainer decides.
+- **No self-selected mode, and no silent escalation.** Never let Pin, model output, an automation, a
+  connected app or another agent opt itself into Agent Mode, change the mode in force, or resolve a missing
+  or ambiguous selection toward the more privileged mode. Never widen or narrow the per-action protections
+  that apply inside Agent Mode on your own authority — which actions still need their own approval is an
+  open maintainer question (`M16`).
 - **No blanket host privilege** for Pin or any agent. No implicit host credentials, privileged containers,
   host filesystem mounts or unrestricted host interfaces for workloads.
 - **No parallel authority.** Do not introduce a second orchestrator, a duplicate authoritative state store,

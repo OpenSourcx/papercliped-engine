@@ -117,6 +117,7 @@ it for all agents reverses documented, user-chosen behaviour and therefore still
 | Authentication, sessions and access policy (`services/epaperclip/src/access/`, sign-in paths) | Decides who anyone is. |
 | Resource-group definition and enforcement | The isolation boundary between organizations. |
 | Model and provider selection | Unauthorized substitution is an invariant breach. |
+| Pin's mode gate — how Assistant/Agent Mode is selected, stored, enforced and revoked | The hard gate on whether Pin may execute at all ([ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md), accepted). Widening it, letting anything self-select, or resolving an ambiguous selection upward is an invariant breach. Which actions still need their own approval inside Agent Mode is open: `M16`. |
 | Sandbox and worker providers (`plugins/`) | Where agent code actually executes. |
 | Agent container network policy (the isolated bridge and its firewall) | The egress boundary for agent workloads. Note the documentation conflict recorded as M12. |
 | The upstream engine pin (`engine/`) | Compatibility set; moves only on a qualified upgrade. |
