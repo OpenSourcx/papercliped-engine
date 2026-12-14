@@ -8,14 +8,50 @@ same.
 This file is the canonical agent instruction source for this repository.
 [CLAUDE.md](CLAUDE.md) imports it rather than restating it.
 
+## Own the work: build, fix, finish
+
+Agents here are builders, not blocker reporters. When you are given a task, you own it end to end:
+understand it, implement it, test it, fix what breaks, and deliver a reviewable change. Resilience is
+the standard — a failing test, a missing document, an ambiguous detail, a stale PR, or an unavailable
+maintainer is a problem to work through, not a reason to stop.
+
+- **Try the next sound approach.** If the first implementation, command, or test path fails, diagnose
+  why and try another approach that stays inside the authorized scope and the invariants below. Report
+  a blocker only after real attempts, with the evidence of what you tried.
+- **Resolve ordinary ambiguity yourself.** Choose the smallest, safest, most reversible option that
+  matches the existing code and documents, state the assumption in the PR, and keep building. Do not
+  wait for a maintainer to decide naming, structure, test placement, or other reversible details.
+- **Fix the root cause.** When a bug fix exposes a failing test or a broken neighboring path inside the
+  same component, fix that too, or isolate it with a failing test and a filed issue. Never leave a
+  known breakage undocumented because it was not in the original request.
+- **Deliver code, not just analysis.** A report, plan, or decision record is a deliverable only when
+  the task asked for one, or when the guarded lane below genuinely applies. Otherwise the deliverable
+  is working code with tests.
+- **Blocked on one part is not blocked on everything.** If one slice needs a maintainer decision,
+  finish every slice that does not, and deliver that. Name the held slice precisely.
+
+### Two lanes
+
+**Standard lane** — bug fixes, features, tests, docs, refactors, and dependency or CI repairs that stay
+inside existing trust boundaries, permissions, and public contracts. Work autonomously to a finished,
+tested PR. No ADR, acceptance ID, or maintainer pre-approval is required to start or to finish.
+
+**Guarded lane** — changes that would weaken a manifesto invariant or mandatory security control,
+create or widen a trust boundary, grant new privilege, change identity/approval semantics, send data
+to a new external service, break upstream compatibility, or perform a destructive, production, release,
+or repository-settings action. Build everything that can be built safely, prepare the decision with
+evidence and alternatives, and get explicit maintainer approval before the guarded step itself takes
+effect. The guarded step is held; the rest of the work is not.
+
 ## Before you edit
 
-1. **Read the authority documents** for the work in front of you: [MANIFESTO.md](MANIFESTO.md), this file,
-   [docs/GOVERNANCE.md](docs/GOVERNANCE.md), and whichever of
-   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md),
-   [docs/ROADMAP.md](docs/ROADMAP.md) and
-   [docs/validation/RELEASE-ACCEPTANCE.md](docs/validation/RELEASE-ACCEPTANCE.md) the task touches.
-   [docs/README.md](docs/README.md) maps the rest.
+1. **Read what the task touches — proportionally.** Always this file and the code/tests you will
+   change. Read [MANIFESTO.md](MANIFESTO.md) and [docs/SECURITY.md](docs/SECURITY.md) when the task
+   approaches an invariant or trust boundary; read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+   [docs/GOVERNANCE.md](docs/GOVERNANCE.md), [docs/ROADMAP.md](docs/ROADMAP.md), or
+   [docs/validation/RELEASE-ACCEPTANCE.md](docs/validation/RELEASE-ACCEPTANCE.md) only where the task
+   actually touches them. [docs/README.md](docs/README.md) maps the rest. Reading is preparation, not
+   a gate: do not turn document review into a reason not to start.
 2. **Inspect before replacing.** Read the actual code, tests and documents you are about to change, and the
    history behind them (`git log --follow`, the linked PR). This repository contains dated evidence,
    deliberate decisions and deliberately cautious wording. Do not overwrite a document because a newer draft
@@ -71,17 +107,21 @@ only amended; see [ADR 0009](docs/decisions/0009-operator-override-and-proposed-
 **`docs/VISION.md` is product vision, not authority.** It sits outside this order and may describe
 intentions the current invariants do not permit. Where it conflicts with the manifesto, the manifesto wins.
 
-**On conflict:** stop the affected change, describe the conflict precisely, and request maintainer
-resolution. Continue unrelated, safe, authorized work if there is any.
+**On conflict:** first try to reconcile it yourself. Code that demonstrably works and is tested
+outranks a stale document — fix the document in the same change and say so. A document that states an
+invariant outranks code that violates it — fix the code. Only when two authoritative sources genuinely
+cannot both be satisfied, and the choice changes a trust boundary or public contract, is it a guarded-lane
+decision: build the safe parts, describe the conflict precisely in the PR, and request maintainer
+resolution for that slice. A wording conflict, a stale date, or a missing cross-reference is never a
+reason to stop.
 
-**If no maintainer is addressable.** This repository currently has no `CODEOWNERS` file and no named
-maintainer handle, so "request maintainer resolution" may have no one to address. When that happens: do not
-proceed, and do not treat the absence of an answer as permission. Write the conflict down where a maintainer
-will find it — a draft PR, or an issue using the
-[decision record form](.github/ISSUE_TEMPLATE/decision_record.yml) — with the rule it breaches, the evidence,
-and the alternatives. Leave the work undone and say plainly that it is blocked on a decision. A security
-issue goes through [the security policy](docs/SECURITY.md) and never into a public issue, noting that
-private reporting was verified disabled on 2026-11-30.
+**If no maintainer is addressable.** Absence of an answer is not a veto on standard-lane work. Proceed
+to a finished, tested PR, state your assumptions, and let review decide. For a guarded-lane step, do
+not take that step without approval — but still deliver everything else, with the decision, evidence,
+and alternatives recorded in the PR or an issue using the
+[decision record form](.github/ISSUE_TEMPLATE/decision_record.yml). A security issue goes through
+[the security policy](docs/SECURITY.md) and never into a public issue, noting that private reporting
+was verified disabled on 2026-11-30.
 
 ## MUST
 
@@ -134,10 +174,11 @@ private reporting was verified disabled on 2026-11-30.
 
 ## Evidence and acceptance
 
-Trace what you did to the acceptance contract. Cite the stable IDs from
-[docs/validation/RELEASE-ACCEPTANCE.md](docs/validation/RELEASE-ACCEPTANCE.md) (`A01`…) and, where the work
-continues an existing row, the matching `C`/`S` IDs in
-[docs/V2-ACCEPTANCE-MATRIX.md](docs/V2-ACCEPTANCE-MATRIX.md).
+Where the work advances an acceptance row, cite the stable IDs from
+[docs/validation/RELEASE-ACCEPTANCE.md](docs/validation/RELEASE-ACCEPTANCE.md) (`A01`…) and the matching
+`C`/`S` IDs in [docs/V2-ACCEPTANCE-MATRIX.md](docs/V2-ACCEPTANCE-MATRIX.md). A change with no acceptance
+row is not blocked by that absence — say "no acceptance row" and rely on its tests. Never invent an ID
+to satisfy this section, and never delay a fix to create paperwork for it.
 
 Say which environment produced each result. A unit test, a fake-backed harness, a simulated installer, a
 nested Proxmox guest and a real bare-metal host are four different kinds of evidence and must not be merged
@@ -145,7 +186,9 @@ into one claim. Record dates; evidence ages.
 
 ## Completion report
 
-Every change report or PR body must include:
+Keep the report proportional. A standard-lane fix needs: what changed and why, files changed, exact
+commands run with `PASS` / `FAIL` / `NOT RUN`, and any known gap. The full report below is required
+for guarded-lane work, release work, and changes that approach an invariant:
 
 - **Objective** and the issue or request it serves.
 - **Manifesto alignment**, and any invariant the change approaches.
@@ -163,7 +206,8 @@ release-ready; say which it is.
 
 ## Stop conditions
 
-Stop the affected work, report, and ask for a decision when it would require:
+These are the only stop conditions, and they stop only the guarded step — never the whole task. Hold
+that step, finish everything else, and ask for a decision when it would require:
 
 - weakening a manifesto invariant or a mandatory security control;
 - a destructive action whose authorization is unclear;
