@@ -64,43 +64,11 @@ that default, so that a subtree cannot acquire an exception by being closer to t
 Ownership is recorded in the code map in [docs/README.md](README.md#code-map), which is the current source of
 truth for "who should look at this".
 
-**Code owners are proposed, not active.** GitHub requires that "The people you choose as code owners must
-have write permissions for the repository"
-([about code owners](https://docs.github.com/articles/about-code-owners)), and the collaborator list for this
-repository could not be read from the environment this proposal was prepared in. Guessing handles would
-produce a file that silently assigns no owner — GitHub skips invalid lines and assigns no owner for an
-unknown user. The proposed content is therefore recorded here for a maintainer to place at `.github/CODEOWNERS`
-once the handles are confirmed:
+`.github/CODEOWNERS` routes all repository paths to @KpnWorld, who has confirmed write/admin access.
+GitHub skips invalid handles and a code-owner file does not grant access or change repository permissions.
 
-```
-# Proposed. Replace @OWNER-HANDLE / @TEAM with accounts that have write access before committing.
-# GitHub: last matching pattern wins; `!` negation is unsupported; paths are case sensitive.
-
-*                                   @OWNER-HANDLE
-
-# Governance and product identity
-/MANIFESTO.md                       @OWNER-HANDLE
-/AGENTS.md                          @OWNER-HANDLE
-/CLAUDE.md                          @OWNER-HANDLE
-/docs/GOVERNANCE.md                 @OWNER-HANDLE
-/docs/decisions/                    @OWNER-HANDLE
-
-# Trust boundaries — security review required
-/docs/SECURITY.md                   @OWNER-HANDLE
-/services/host-broker/              @OWNER-HANDLE
-/services/epaperclip/src/access/    @OWNER-HANDLE
-/plugins/                           @OWNER-HANDLE
-
-# Release and supply chain
-/.github/workflows/                 @OWNER-HANDLE
-/scripts/sign-release.mjs           @OWNER-HANDLE
-/scripts/publish-apt.sh             @OWNER-HANDLE
-/deploy/                            @OWNER-HANDLE
-/engine/                            @OWNER-HANDLE
-```
-
-Note for whoever applies it: a `CODEOWNERS` file by itself only requests reviews. Making code-owner review a
-merge requirement needs a branch protection rule or a ruleset in addition.
+A `CODEOWNERS` file only requests reviews. Making code-owner review mandatory requires a branch protection rule or
+ruleset in addition.
 
 ## Protected boundaries
 
@@ -177,7 +145,7 @@ this page**, and no setting was altered. Verified state as of 2026-11-30:
 | Private vulnerability reporting | Disabled. | Enable. |
 | Secret scanning | Disabled. | Enable, with push protection. |
 | Dependabot security updates | Disabled. | Enable. Version updates for `github-actions` are already configured in [dependabot.yml](../.github/dependabot.yml). |
-| Code owners | No `CODEOWNERS` file. | See above, after confirming handles. |
+| Code owners | `.github/CODEOWNERS` routes all paths to @KpnWorld. | Requested reviews only; branch protection or ruleset required for mandatory review. |
 
 Proposed ruleset for `main` — require a pull request before merging; require the checks
 `checks`, `deploy-simulation` (both from [ci.yml](../.github/workflows/ci.yml)) and `governance`
@@ -271,7 +239,7 @@ converting them to hyphens. It is fixed, and the check now prevents the class.
 | --- | --- | --- |
 | What it does | Reads this repository's own files and fails a job when a document, link, identifier or workflow permission has drifted | Decides whether a change may be merged |
 | Where it runs | `pnpm test:scripts` locally, and the `checks` and `governance` jobs in CI | A branch ruleset or branch protection rule, plus `CODEOWNERS` for owner review |
-| Status | **Active.** Verified green at the head of this branch | **Not configured.** `main` verified unprotected and rulesets `[]` on 2026-11-30; no `CODEOWNERS` file |
+| Status | **Active.** Verified green at the head of this branch | **Not configured.** `main` verified unprotected and rulesets `[]` on 2026-11-30; CODEOWNERS requests reviews only |
 | What a green run proves | The documents are internally consistent and the workflow permissions have not regressed | Nothing — it is not a gate |
 | What it cannot prove | That any security control works; that any acceptance row passes; that a boundary is enforced at runtime | — |
 
