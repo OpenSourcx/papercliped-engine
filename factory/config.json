@@ -1,0 +1,57 @@
+{
+  "concurrency": 3,
+  "max_rounds": 3,
+  "base_branch": "main",
+  "merge_method": "merge",
+  "labels": { "queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human" },
+  "roles": { "intake": "claude:fable", "spec-writer": "claude:opus", "builder": "claude:opus", "approver": "claude:opus" },
+  "routing": {
+    "low": { "code": "claude:haiku" },
+    "medium": { "code": "claude:sonnet" },
+    "high": { "code": "claude:sonnet" }
+  },
+  "surface_reviewers": {
+    "ui": { "ux": "claude:sonnet", "ui": "claude:haiku" },
+    "security": { "security": "claude:opus" }
+  },
+  "protected_paths": [
+    "factory/checks.sh",
+    "factory/config.json",
+    "factory/bin/*",
+    ".claude/skills/factory/*",
+    ".claude/agents/*",
+    "AGENTS.md"
+  ],
+  "skills": {
+    "builder": [
+      "ponytail:full"
+    ],
+    "spec-writer": [
+      "ponytail:ultra"
+    ]
+  },
+  "budget": { "per_job_usd": 10.0 },
+  "providers": {
+    "codex": { "type": "codex-cli", "bin": "codex" },
+    "opencode": { "type": "opencode-cli", "bin": "opencode" },
+    "aider": { "type": "aider-cli", "bin": "aider" },
+    "openrouter": {
+      "type": "openai-chat",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "extra_body": {
+        "usage": { "include": true }
+      }
+    },
+    "openai": { "type": "openai-chat", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY" },
+    "ollama": { "type": "openai-chat", "base_url": "http://localhost:11434/v1", "free": true, "timeout_s": 1800 },
+    "litellm": { "type": "openai-chat", "base_url": "http://localhost:4000/v1", "api_key_env": "LITELLM_API_KEY" }
+  },
+  "ports": { "base": 5300, "step": 10 },
+  "prices_usd_per_mtok": {
+    "claude-fable-5-1": { "input": 10.0, "output": 50.0, "cache_write_5m": 12.5, "cache_write_1h": 20.0, "cache_read": 0.25 },
+    "claude-opus-5-5": { "input": 4.0, "output": 20.0, "cache_write_5m": 5.0, "cache_write_1h": 8.0, "cache_read": 0.2 },
+    "claude-sonnet-5-5": { "input": 2.0, "output": 10.0, "cache_write_5m": 2.5, "cache_write_1h": 4.0, "cache_read": 0.2 },
+    "claude-haiku-5-5": { "input": 0.1, "output": 0.5, "cache_write_5m": 0.125, "cache_write_1h": 0.2, "cache_read": 0.01 }
+  }
+}

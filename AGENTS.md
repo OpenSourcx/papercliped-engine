@@ -223,3 +223,33 @@ Present the alternatives and the evidence. Never quietly choose the security exc
 
 Maintainers must configure each agent harness to load this file. This file alone cannot guarantee
 compliance, and it is not a security control — it is the standard a contribution is reviewed against.
+
+
+## Software factory
+
+Use Node.js 22 or newer and pnpm 10.28.0. For a fresh checkout, run
+`pnpm install --frozen-lockfile`. The console demo requires no environment file.
+Start the demo for a job on its assigned port with
+`pnpm --filter @papercliped-engine/console dev --port <port> --strictPort`.
+
+Run `bash factory/checks.sh` for the workspace typecheck, tests, build,
+Proxmox API checks, script tests, provider installs and checks, and worker
+installer simulation. The separate root-owned installer simulation in CI must
+run in its appropriate environment.
+
+`/factory run` builds open GitHub issues labeled `factory` through intake,
+spec, build, gate, review and approval, one PR per issue. Every merge requires
+a maintainer on GitHub. Labeling an issue does not grant guarded-lane authority.
+State is in `factory/jobs/` (gitignored) and `factory/bin/job` is its only writer.
+Dashboard: `cd factory && python3 -m http.server --bind 127.0.0.1`, then open
+http://localhost:8000/dashboard.html.
+
+Each job works in its own git worktree at `.worktrees/<job-id>` (gitignored).
+Exclude `.worktrees/` in tools that do not respect .gitignore. Claude Code
+2.1.257 or later is required; the configured roles use Claude models.
+
+The factory is vendored from KpnWorld/software-factory at a90b1a5, derived
+from zazencodes/software-factory-claude-code-v2, under GPLv3 (factory/LICENSE).
+Its development tooling is distributed under that license. Ponytail retains
+its own MIT license. Project-specific check, review and merge-policy adaptations
+were made on 2026-12-17.

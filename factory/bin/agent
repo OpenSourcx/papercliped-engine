@@ -1,0 +1,815 @@
+#!/usr/bin/env python3
+"""The model harness: runs any factory role on Claude, Codex, OpenRouter, a
+local model or anything with an OpenAI-compatible API.
+
+Usage:
+  agent plan <role> <job>        how to run <role> now: `claude <alias>` (spawn the
+                                 Claude subagent with that model) or `external <ref>`
+                                 (run `agent run`). Exit 2 when the job is over budget.
+  agent run <role> <job> [--round N] [--port P] [--note TEXT]
+                                 run <role> on its external model chain. Prints one line,
+                                 like a subagent's reply. Exit 3 with `fallback claude
+                                 <alias>` when the chain reaches a Claude entry.
+  agent models                   each role and its model chain, from config.json
+  agent doctor                   check every provider the config uses
+
+<role> is intake, spec-writer, builder, approver or reviewer-<lens>.
+<job> is a job id (004-dark-mode) or an issue number (12).
+
+Model refs are `provider:model`, e.g. `claude:sonnet`, `codex:gpt-5-codex`,
+`openrouter:deepseek/deepseek-chat`, `ollama:qwen2.5-coder:32b`. A bare name
+(`sonnet`) means Claude. A role may name a list: the harness tries each in
+order and falls back on errors. Providers live in config.json `providers`.
+
+Every external run appends a line to <job folder>/usage.jsonl (provider, model,
+tokens, dollars, seconds); `job sync` adds it to the job's cost.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+FACTORY = REPO / "factory"
+JOBS = FACTORY / "jobs"
+BIN = FACTORY / "bin"
+AGENTS = REPO / ".claude" / "agents"
+SKILLS = REPO / ".claude" / "skills"
+CONFIG = json.loads((FACTORY / "config.json").read_text())
+BASE = CONFIG["base_branch"]
+
+CLAUDE_ALIASES = {"haiku", "sonnet", "opus", "fable"}
+FIXED_ROLES = ("intake", "spec-writer", "builder", "approver")
+OUTPUT = {  # role → (file in the job folder, regex its first line must match)
+    "intake": ("intake.md", r"DECISION:\s*(ACCEPT|NEEDS-INFO|REJECT)"),
+    "spec-writer": ("spec.md", r"#\s+\S.*"),
+    "builder": ("build.md", r"STATUS:\s*(READY|BLOCKED)"),
+    "approver": ("decision.md", r"(APPROVE|ESCALATE)"),
+}
+REVIEW_FIRST_LINE = r"VERDICT:\s*(PASS|CHANGES)"
+
+FILE_CAP = 40_000        # characters per attached file
+DIFF_CAP = 120_000       # characters of diff
+PACK_CAP = 400_000       # characters of attachments in one request
+READ_ROUNDS = 3          # how many times a tool-less model may ask for more files
+READ_FILES = 12          # files per request
+
+
+class Unavailable(Exception):
+    """This entry can't run here (no CLI, no key, wrong capability): try the next."""
+
+
+class Failed(Exception):
+    """This entry ran and failed: try the next."""
+
+
+def die(msg, code=1):
+    print(f"agent: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---- Config ----------------------------------------------------------------
+
+
+def parse_ref(ref):
+    """`claude:sonnet` → ("claude", "sonnet"); a bare Claude alias → ("claude", alias)."""
+    if ":" not in ref:
+        if ref in CLAUDE_ALIASES:
+            return "claude", ref
+        die(f"model {ref!r} has no provider; write it as provider:model")
+    provider, model = ref.split(":", 1)
+    if provider == "claude":
+        return provider, model
+    if provider not in CONFIG.get("providers", {}):
+        die(f"model {ref!r} names provider {provider!r}, which isn't in config.json providers")
+    return provider, model
+
+
+def chain_of(value):
+    return [value] if isinstance(value, str) else list(value)
+
+
+def configured_chain(role):
+    """The model chain config.json gives a fixed role."""
+    roles = CONFIG.get("roles", {})
+    if role not in roles:
+        die(f"role {role!r} isn't in config.json roles ({', '.join(roles)})")
+    return chain_of(roles[role])
+
+
+def job_chain(job, role):
+    """A role's chain for this job: reviewers come from routing (job.json), the
+    rest from job.json `agents.roles` when route recorded them, else config."""
+    agents = job.get("agents") or {}
+    if role.startswith("reviewer-"):
+        lens = role.removeprefix("reviewer-")
+        reviewers = agents.get("reviewers") or {}
+        if lens not in reviewers:
+            die(f"{job['id']} has no routed reviewer {lens!r} ({', '.join(reviewers) or 'none'})")
+        return chain_of(reviewers[lens])
+    return chain_of((agents.get("roles") or {}).get(role) or configured_chain(role))
+
+
+def provider_conf(name):
+    return CONFIG["providers"][name]
+
+
+# ---- Jobs ------------------------------------------------------------------
+
+
+def load_job(arg):
+    if arg.isdigit():
+        for p in sorted(JOBS.iterdir()) if JOBS.exists() else []:
+            j = p / "job.json"
+            if j.exists() and json.loads(j.read_text())["issue"] == int(arg):
+                return json.loads(j.read_text())
+        die(f"no job for issue #{arg}")
+    path = JOBS / arg / "job.json"
+    if not path.exists():
+        die(f"no job {arg}")
+    return json.loads(path.read_text())
+
+
+def job_dir(job):
+    return JOBS / job["id"]
+
+
+def header_line(job, extra=""):
+    return (f"Job: {job['id']}. Job folder: {job_dir(job)}/. Main checkout: {REPO}. "
+            f"Worktree: {job['worktree']}. Branch: {job['branch']}. Base: origin/{BASE}. "
+            f"Issue: #{job['issue']}.{(' ' + extra) if extra else ''}")
+
+
+def spent(job):
+    """Job cost since the budget last reset, after a fresh `job sync`."""
+    subprocess.run([str(BIN / "job"), "sync", job["id"]], capture_output=True, text=True)
+    job = load_job(job["id"])
+    return float(job.get("cost_usd") or 0) - float(job.get("budget_base_usd") or 0), job
+
+
+def budget_cap():
+    return (CONFIG.get("budget") or {}).get("per_job_usd")
+
+
+def log_usage(job, entry):
+    entry = {"ts": now(), **entry}
+    with (job_dir(job) / "usage.jsonl").open("a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def price(ref, tokens_in, tokens_out, tokens_cached):
+    """Dollars from config.json prices_usd_per_mtok, or None when unpriced."""
+    p = CONFIG.get("prices_usd_per_mtok", {}).get(ref)
+    if not p:
+        return None
+    fresh = max(tokens_in - tokens_cached, 0)
+    return (fresh * p["input"] + tokens_cached * p.get("cache_read", p["input"])
+            + tokens_out * p["output"]) / 1e6
+
+
+# ---- Prompts ---------------------------------------------------------------
+
+
+def role_instructions(role):
+    """The role's agent file body: the same instructions the Claude subagent gets."""
+    path = AGENTS / f"{role}.md"
+    if not path.exists():
+        die(f"no agent file {path}")
+    text = path.read_text()
+    if text.startswith("---"):
+        text = text.split("---", 2)[2]
+    return text.strip()
+
+
+def skill_text(role):
+    """Skills config.json `skills` attaches to a role, e.g. `ponytail:full`."""
+    out = []
+    for item in (CONFIG.get("skills") or {}).get(role, []):
+        name, _, level = item.partition(":")
+        path = SKILLS / name / "SKILL.md"
+        if not path.exists():
+            continue
+        body = path.read_text()
+        if body.startswith("---"):
+            body = body.split("---", 2)[2]
+        out.append(f"## Skill: {name}{f' (level: {level})' if level else ''}\n\n{body.strip()}")
+    return "\n\n".join(out)
+
+
+def read_capped(path, cap=FILE_CAP):
+    try:
+        text = Path(path).read_text(errors="replace")
+    except (FileNotFoundError, IsADirectoryError):
+        return None
+    if len(text) > cap:
+        text = text[:cap] + f"\n… [cut: {len(text) - cap} more characters]"
+    return text
+
+
+def git(cwd, *args):
+    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    return res.stdout if res.returncode == 0 else ""
+
+
+def repo_map(root):
+    files = git(root, "ls-files").splitlines()
+    shown = files[:400]
+    more = f"\n… and {len(files) - 400} more" if len(files) > 400 else ""
+    return "\n".join(shown) + more
+
+
+def attachments(role, job, rnd):
+    """(label, text) pairs a tool-less model gets in place of reading files itself."""
+    d = job_dir(job)
+    wt = Path(job["worktree"]) if Path(job["worktree"]).exists() else REPO
+    files = []
+
+    def add(label, path, cap=FILE_CAP):
+        text = read_capped(path, cap)
+        if text is not None:
+            files.append((label, text))
+
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        if (wt / name).exists():
+            add(name, wt / name)
+            break
+    if role == "intake":
+        add("issue.md", d / "issue.md")
+        for p in sorted(d.glob("intake-*.md")):
+            add(p.name, p)
+        files.append(("repo file list", repo_map(REPO)))
+    elif role == "spec-writer":
+        add("issue.md", d / "issue.md")
+        add("intake.md", d / "intake.md")
+        files.append(("repo file list", repo_map(wt)))
+    else:  # reviewers and approver judge the branch
+        add("spec.md", d / "spec.md")
+        add("build.md", d / "build.md")
+        add(f"round-{rnd}/checks.md", d / f"round-{rnd}" / "checks.md")
+        if role.startswith("reviewer-"):
+            lens = role.removeprefix("reviewer-")
+            for m in range(rnd - 1, 0, -1):  # your own last review, to check what was fixed
+                prev = d / f"round-{m}" / f"review-{lens}.md"
+                if prev.exists():
+                    add(f"round-{m}/review-{lens}.md (your last review)", prev)
+                    break
+        if role == "approver":
+            add("intake.md", d / "intake.md")
+            for p in sorted((d / f"round-{rnd}").glob("review-*.md")):
+                add(f"round-{rnd}/{p.name}", p)
+        diff = git(wt, "diff", f"origin/{BASE}...HEAD")
+        if len(diff) > DIFF_CAP:
+            stat = git(wt, "diff", "--stat", f"origin/{BASE}...HEAD")
+            diff = diff[:DIFF_CAP] + f"\n… [diff cut at {DIFF_CAP} characters]\n\n{stat}"
+        files.append((f"diff origin/{BASE}...HEAD", diff or "(empty diff)"))
+    return files
+
+
+def pack(files):
+    out, total = [], 0
+    for label, text in files:
+        if total + len(text) > PACK_CAP:
+            out.append(f"### {label}\n\n(left out: the request is at its size limit)")
+            continue
+        total += len(text)
+        out.append(f"### {label}\n\n```\n{text}\n```")
+    return "\n\n".join(out)
+
+
+def output_name(role, rnd):
+    if role.startswith("reviewer-"):
+        return f"round-{rnd}/review-{role.removeprefix('reviewer-')}.md"
+    return OUTPUT[role][0]
+
+
+def first_line_rule(role):
+    return REVIEW_FIRST_LINE if role.startswith("reviewer-") else OUTPUT[role][1]
+
+
+TOOLLESS_NOTE = """\
+# How you run here
+
+You are running inside the factory's model harness, without tools. Ignore the
+instructions above about running commands, opening pages, starting servers,
+using Read/Grep/Glob or writing files: the harness does those parts.
+
+- The files you would read are attached below. To read more files from the
+  worktree, reply with nothing but lines of the form `READ: <path relative to
+  the repo root>` (at most {files} paths). You can do this {rounds} times.
+- When you are ready, reply with exactly the full contents of `{output}` and
+  nothing else: no preamble, no code fence around the whole file. Its first
+  line must match `{rule}`. The harness writes the file for you.
+- A UI or UX review here is a review of the code only: you can't open the app.
+  Say so in your review when it matters.
+"""
+
+CLI_NOTE = """\
+# How you run here
+
+You are running inside the factory's model harness as a coding agent in the
+job's worktree (your current directory). Follow the instructions above, with
+these changes:
+
+- Never write files in the job folder or anywhere outside the worktree. When
+  you're done, reply with exactly the full contents of `{output}` as your last
+  message and nothing else; the harness writes it. Its first line must match
+  `{rule}`.
+{extra}"""
+
+BUILDER_EXTRA = """\
+- Don't commit, push, or open or edit the PR, and don't run `gh`. Leave your
+  changes in the working tree; the harness commits, pushes and opens the draft
+  PR after you finish, and runs factory/checks.sh first.
+- The job folder files you need (spec.md, build.md, round folders, feedback)
+  are attached below, so you don't need to read the job folder.
+"""
+
+READONLY_EXTRA = """\
+- Don't change any file in the worktree. You review; you never edit.
+"""
+
+
+def builder_files(job, rnd, note):
+    d = job_dir(job)
+    files = []
+    for name in ("spec.md", "build.md", "decision.md"):
+        t = read_capped(d / name)
+        if t is not None:
+            files.append((name, t))
+    for p in sorted(d.glob("feedback-*.md")):
+        files.append((p.name, read_capped(p)))
+    prev = d / f"round-{rnd - 1}"
+    if prev.exists():
+        for p in sorted(prev.glob("*.md")):
+            files.append((f"round-{rnd - 1}/{p.name}", read_capped(p)))
+        log = prev / "checks.log"
+        if log.exists() and "GATE: FAIL" in (read_capped(prev / "checks.md") or ""):
+            tail = "\n".join(log.read_text(errors="replace").splitlines()[-120:])
+            files.append((f"round-{rnd - 1}/checks.log (last 120 lines)", tail))
+    return files
+
+
+def build_prompt(role, job, rnd, port, note, mode):
+    output = output_name(role, rnd)
+    rule = first_line_rule(role)
+    extra = f"Build round {rnd}. Port: {port}." if role == "builder" else (
+        f"Review round {rnd}." if role.startswith("reviewer-") else
+        f"PR: #{job.get('pr')}. Final round: {rnd}." if role == "approver" else "")
+    if role.startswith("reviewer-") and port:
+        extra += f" Port: {port}."
+    task = header_line(job, extra)
+    if note:
+        task += f"\n\n{note}"
+    parts = [role_instructions(role)]
+    skills = skill_text(role)
+    if skills:
+        parts.append(skills)
+    if mode == "toolless":
+        parts.append(TOOLLESS_NOTE.format(files=READ_FILES, rounds=READ_ROUNDS, output=output, rule=rule))
+        system = "\n\n".join(parts)
+        user = f"{task}\n\n# Attached files\n\n{pack(attachments(role, job, rnd))}"
+        return system, user
+    parts.append(CLI_NOTE.format(output=output, rule=rule,
+                                 extra=BUILDER_EXTRA if role == "builder" else READONLY_EXTRA))
+    files = builder_files(job, rnd, note) if role == "builder" else attachments(role, job, rnd)
+    return None, "\n\n".join(parts) + f"\n\n# Your job\n\n{task}\n\n# Attached files\n\n{pack(files)}"
+
+
+def clean_output(text):
+    """Strip a fence wrapped around the whole reply, and leading blank lines."""
+    t = text.strip()
+    m = re.fullmatch(r"```[a-zA-Z]*\n(.*)\n```", t, re.S)
+    if m:
+        t = m.group(1).strip()
+    return t + "\n"
+
+
+def valid(role, text):
+    first = text.split("\n", 1)[0].strip()
+    return re.fullmatch(first_line_rule(role), first) is not None
+
+
+# ---- Providers -------------------------------------------------------------
+
+
+def http_post(url, body, headers, timeout):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:500]
+        raise Failed(f"HTTP {e.code} from {url}: {detail}")
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise Unavailable(f"can't reach {url}: {e}")
+
+
+def chat_call(conf, model, messages):
+    """One OpenAI-compatible chat completion. Returns (text, usage dict)."""
+    key_env = conf.get("api_key_env")
+    headers = dict(conf.get("headers") or {})
+    if key_env:
+        key = os.environ.get(key_env)
+        if not key:
+            raise Unavailable(f"${key_env} isn't set")
+        headers["Authorization"] = f"Bearer {key}"
+    body = {"model": model, "messages": messages, **(conf.get("extra_body") or {})}
+    if conf.get("max_tokens"):
+        body["max_tokens"] = conf["max_tokens"]
+    data = http_post(conf["base_url"].rstrip("/") + "/chat/completions", body, headers,
+                     conf.get("timeout_s", 600))
+    try:
+        text = data["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError):
+        raise Failed(f"unexpected response: {json.dumps(data)[:300]}")
+    u = data.get("usage") or {}
+    cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+    return text, {"input": u.get("prompt_tokens", 0) or 0, "output": u.get("completion_tokens", 0) or 0,
+                  "cached": cached, "cost": u.get("cost")}
+
+
+def run_toolless(role, job, rnd, port, note, provider, model):
+    conf = provider_conf(provider)
+    system, user = build_prompt(role, job, rnd, port, note, "toolless")
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    wt = Path(job["worktree"]) if Path(job["worktree"]).exists() else REPO
+    total = {"input": 0, "output": 0, "cached": 0, "cost": 0.0, "priced": True}
+    retried = False
+    for _ in range(READ_ROUNDS + 2):
+        text, u = chat_call(conf, model, messages)
+        for k in ("input", "output", "cached"):
+            total[k] += u[k]
+        if u["cost"] is not None:
+            total["cost"] += float(u["cost"])
+        elif conf.get("free"):
+            pass
+        else:
+            c = price(f"{provider}:{model}", u["input"], u["output"], u["cached"])
+            if c is None:
+                total["priced"] = False
+            else:
+                total["cost"] += c
+        reads = re.findall(r"^READ:\s*(\S+)\s*$", text.strip(), re.M)
+        if reads and all(l.startswith("READ:") for l in text.strip().splitlines() if l.strip()):
+            blocks = []
+            for rel in reads[:READ_FILES]:
+                target = (wt / rel).resolve()
+                inside = str(target).startswith(str(wt.resolve()) + os.sep)
+                body = read_capped(target) if inside else None
+                blocks.append((rel, body if body is not None else "(no such file in the worktree)"))
+            messages += [{"role": "assistant", "content": text},
+                         {"role": "user", "content": pack(blocks) + "\n\nWrite the file now, or READ more."}]
+            continue
+        out = clean_output(text)
+        if valid(role, out):
+            return out, total
+        if retried:
+            raise Failed(f"first line {out.splitlines()[0][:80]!r} doesn't match {first_line_rule(role)}")
+        retried = True
+        messages += [{"role": "assistant", "content": text},
+                     {"role": "user", "content": f"Your reply must be only the file, and its first line "
+                                                 f"must match `{first_line_rule(role)}`. Reply again."}]
+    raise Failed("the model kept asking for files without writing the output")
+
+
+def cli_command(conf, model, role, cwd, prompt_file, last_file):
+    """The command line for a CLI agent. `{model}`, `{cwd}`, `{prompt_file}` and
+    `{last_message}` in a provider's custom `command` are filled in."""
+    kind = conf["type"]
+    writer = role == "builder"
+    if conf.get("command"):
+        subs = {"model": model, "cwd": str(cwd), "prompt_file": str(prompt_file), "last_message": str(last_file)}
+        return [a.format(**subs) for a in conf["command"]], False
+    if kind == "codex-cli":
+        sandbox = conf.get("sandbox_write" if writer else "sandbox_read",
+                           "workspace-write" if writer else "read-only")
+        return ([conf.get("bin", "codex"), "exec", "--json", "--skip-git-repo-check", "-m", model,
+                 "-s", sandbox, "-C", str(cwd), "-o", str(last_file), *conf.get("args", []), "-"], True)
+    if kind == "opencode-cli":
+        return ([conf.get("bin", "opencode"), "run", "--model", model, "--format", "json",
+                 *conf.get("args", []), prompt_file.read_text()], False)
+    if kind == "aider-cli":
+        return ([conf.get("bin", "aider"), "--model", model, "--yes-always", "--no-auto-commits",
+                 "--no-stream", "--no-pretty", "--no-check-update", *conf.get("args", []),
+                 "--message-file", str(prompt_file)], False)
+    raise Unavailable(f"provider type {kind!r} isn't a CLI agent")
+
+
+def parse_cli_output(kind, stdout, last_file):
+    """(final text, usage) from a CLI agent's output."""
+    usage = {"input": 0, "output": 0, "cached": 0, "cost": None}
+    text = ""
+    if kind == "codex-cli":
+        for line in stdout.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("type") == "turn.completed":
+                u = ev.get("usage") or {}
+                usage["input"] += u.get("input_tokens", 0)
+                usage["cached"] += u.get("cached_input_tokens", 0)
+                usage["output"] += u.get("output_tokens", 0) + u.get("reasoning_output_tokens", 0)
+            elif ev.get("type") == "turn.failed" or ev.get("type") == "error":
+                raise Failed(f"codex: {json.dumps(ev)[:300]}")
+        text = last_file.read_text() if last_file.exists() else ""
+    elif kind == "opencode-cli":
+        texts, cost = [], 0.0
+        for line in stdout.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            for node in walk(ev):
+                if node.get("type") == "text" and isinstance(node.get("text"), str):
+                    texts.append(node["text"])
+                tok = node.get("tokens")
+                if isinstance(tok, dict):
+                    usage["input"] += int(tok.get("input", 0) or 0)
+                    usage["output"] += int(tok.get("output", 0) or 0)
+                    cache = tok.get("cache")
+                    if isinstance(cache, dict):
+                        usage["cached"] += int(cache.get("read", 0) or 0)
+                if isinstance(node.get("cost"), (int, float)):
+                    cost += node["cost"]
+        usage["cost"] = cost if cost else None
+        text = texts[-1] if texts else ""
+    elif kind == "aider-cli":
+        m = re.findall(r"Tokens: ([\d.]+)(k?) sent, ([\d.]+)(k?) received\. Cost: \$([\d.]+) message", stdout)
+        for sent, sk, recv, rk, cost in m:
+            usage["input"] += int(float(sent) * (1000 if sk else 1))
+            usage["output"] += int(float(recv) * (1000 if rk else 1))
+            usage["cost"] = (usage["cost"] or 0) + float(cost)
+        text = stdout
+    else:
+        text = last_file.read_text() if last_file.exists() else stdout
+    return text, usage
+
+
+def walk(node):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from walk(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from walk(v)
+
+
+def extract_file(role, text):
+    """The output file from a CLI agent's last message: from the first line that
+    matches the role's first-line rule to the end."""
+    lines = clean_output(text).splitlines()
+    for i, line in enumerate(lines):
+        if re.fullmatch(first_line_rule(role), line.strip()):
+            return clean_output("\n".join(lines[i:]))
+    return None
+
+
+def run_cli(role, job, rnd, port, note, provider, model):
+    conf = provider_conf(provider)
+    binary = conf.get("bin") or {"codex-cli": "codex", "opencode-cli": "opencode", "aider-cli": "aider"}.get(conf["type"])
+    if not conf.get("command") and not shutil.which(binary):
+        raise Unavailable(f"`{binary}` isn't installed or on PATH")
+    cwd = Path(job["worktree"])
+    if not cwd.exists():
+        raise Failed(f"worktree {cwd} doesn't exist")
+    _, prompt = build_prompt(role, job, rnd, port, note, "cli")
+    with tempfile.TemporaryDirectory(prefix="factory-agent-") as tmp:
+        prompt_file, last_file = Path(tmp) / "prompt.md", Path(tmp) / "last.md"
+        prompt_file.write_text(prompt)
+        cmd, stdin_prompt = cli_command(conf, model, role, cwd, prompt_file, last_file)
+        env = {**os.environ, **{k: os.environ.get(v, "") for k, v in (conf.get("env") or {}).items()}}
+        try:
+            res = subprocess.run(cmd, cwd=cwd, input=prompt if stdin_prompt else None, capture_output=True,
+                                 text=True, timeout=conf.get("timeout_s", 3600 if role == "builder" else 900),
+                                 env=env)
+        except subprocess.TimeoutExpired:
+            raise Failed(f"{provider} timed out")
+        if res.returncode != 0:
+            raise Failed(f"{provider} exited {res.returncode}: {(res.stderr or res.stdout).strip()[-400:]}")
+        text, usage = parse_cli_output(conf["type"], res.stdout, last_file)
+    out = extract_file(role, text)
+    if out is None:
+        raise Failed(f"{provider}'s last message has no line matching {first_line_rule(role)}")
+    priced = True
+    if usage["cost"] is None:
+        c = 0.0 if conf.get("free") else price(f"{provider}:{model}", usage["input"], usage["output"], usage["cached"])
+        priced = c is not None
+        usage["cost"] = c or 0.0
+    return out, {**usage, "priced": priced}
+
+
+def run_entry(role, job, rnd, port, note, provider, model):
+    kind = provider_conf(provider)["type"]
+    if kind == "openai-chat":
+        if role == "builder":
+            raise Unavailable(f"{provider} is a plain chat API; the builder needs a coding agent "
+                              f"(codex-cli, opencode-cli or aider-cli)")
+        return run_toolless(role, job, rnd, port, note, provider, model)
+    return run_cli(role, job, rnd, port, note, provider, model)
+
+
+# ---- After the builder -----------------------------------------------------
+
+
+def sh(cwd, *cmd, check=True):
+    res = subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True)
+    if check and res.returncode != 0:
+        raise Failed(f"`{' '.join(cmd)}` failed: {(res.stderr or res.stdout).strip()[-400:]}")
+    return res
+
+
+def finish_build(job, build_md):
+    """What the Claude builder does itself: commit, push, open the draft PR."""
+    wt = job["worktree"]
+    branch = sh(wt, "git", "branch", "--show-current").stdout.strip()
+    if branch != job["branch"]:
+        raise Failed(f"the worktree is on {branch!r}, not {job['branch']}")
+    title = next((l[2:].strip() for l in build_md.splitlines() if l.startswith("# ")), job["title"])
+    title = title.removeprefix("Build:").strip() or job["title"]
+    if sh(wt, "git", "status", "--porcelain").stdout.strip():
+        sh(wt, "git", "add", "-A")
+        sh(wt, "git", "commit", "-q", "-m", f"{title} (round {job['round']})")
+    if int(sh(wt, "git", "rev-list", "--count", f"origin/{BASE}..HEAD").stdout or 0) == 0:
+        raise Failed("the builder changed nothing")
+    sh(wt, "git", "push", "-u", "origin", job["branch"])
+    if sh(wt, "gh", "pr", "view", job["branch"], "--json", "number", check=False).returncode != 0:
+        summary = re.search(r"^## Summary\n(.*?)(?=^## |\Z)", build_md, re.M | re.S)
+        body = f"Closes #{job['issue']}\n\n" + (summary.group(1).strip() if summary else "")
+        sh(wt, "gh", "pr", "create", "--draft", "--base", BASE, "--head", job["branch"],
+           "--title", title, "--body", body)
+
+
+def checks_fail_tail(job):
+    res = subprocess.run(["bash", str(FACTORY / "checks.sh")], cwd=job["worktree"], capture_output=True, text=True)
+    if res.returncode == 0:
+        return None
+    return "\n".join((res.stdout + res.stderr).rstrip().splitlines()[-40:])
+
+
+# ---- Commands --------------------------------------------------------------
+
+
+def cmd_plan(role, job_arg):
+    job = load_job(job_arg)
+    cap = budget_cap()
+    if cap is not None:
+        used, job = spent(job)
+        if used >= cap:
+            print(f"budget: {job['id']} has spent ${used:.2f} of its ${cap:.2f} cap "
+                  f"(config.json budget.per_job_usd)")
+            sys.exit(2)
+    provider, model = parse_ref(job_chain(job, role)[0])
+    print(f"claude {model}" if provider == "claude" else f"external {provider}:{model}")
+
+
+def cmd_run(role, job_arg, rnd, port, note):
+    job = load_job(job_arg)
+    rnd = rnd or job["round"] or 1
+    errors = []
+    for ref in job_chain(job, role):
+        provider, model = parse_ref(ref)
+        if provider == "claude":
+            for e in errors:
+                print(f"agent: {e}", file=sys.stderr)
+            print(f"fallback claude {model}")
+            sys.exit(3)
+        start = time.monotonic()
+        attempt_note = note
+        try:
+            for attempt in range(2 if role == "builder" else 1):
+                out, usage = run_entry(role, job, rnd, port, attempt_note, provider, model)
+                log_usage(job, {"role": role, "round": rnd, "provider": provider, "model": model,
+                                "input": usage["input"], "output": usage["output"], "cached": usage["cached"],
+                                "cost_usd": round(float(usage["cost"] or 0), 6), "priced": usage["priced"],
+                                "seconds": int(time.monotonic() - start), "ok": True})
+                if role != "builder" or not out.startswith("STATUS: READY"):
+                    break
+                tail = checks_fail_tail(job)
+                if tail is None:
+                    break
+                if attempt == 0:  # the Claude builder's Stop hook does the same nudge
+                    attempt_note = ((note + "\n\n") if note else "") + (
+                        "factory/checks.sh fails in your worktree. The gate will reject this build. "
+                        f"Fix it, or reply with STATUS: BLOCKED if you can't.\n\n```\n{tail}\n```")
+            dest = job_dir(job) / output_name(role, rnd)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(out)
+            if role == "builder" and out.startswith("STATUS: READY"):
+                finish_build(job, out)
+            print(f"{out.splitlines()[0]} ({provider}:{model})")
+            return
+        except (Unavailable, Failed) as e:
+            kind = "skipped" if isinstance(e, Unavailable) else "failed"
+            errors.append(f"{provider}:{model} {kind}: {e}")
+            if isinstance(e, Failed):
+                log_usage(job, {"role": role, "round": rnd, "provider": provider, "model": model,
+                                "input": 0, "output": 0, "cached": 0, "cost_usd": 0, "priced": True,
+                                "seconds": int(time.monotonic() - start), "ok": False, "error": str(e)[:300]})
+    die("every model in the chain failed:\n  " + "\n  ".join(errors))
+
+
+def cmd_models():
+    rows = [("role", "models (first runs; the rest are fallbacks)")]
+    for role in CONFIG.get("roles", {}):
+        rows.append((role, " → ".join(configured_chain(role))))
+    for risk, reviewers in CONFIG["routing"].items():
+        for lens, value in reviewers.items():
+            rows.append((f"reviewer-{lens} ({risk} risk)", " → ".join(chain_of(value))))
+    for surface, reviewers in CONFIG["surface_reviewers"].items():
+        for lens, value in reviewers.items():
+            rows.append((f"reviewer-{lens} ({surface} surface)", " → ".join(chain_of(value))))
+    w = max(len(r[0]) for r in rows)
+    for r in rows:
+        print(f"{r[0].ljust(w)}  {r[1]}")
+
+
+def used_refs():
+    refs = []
+    for v in CONFIG.get("roles", {}).values():
+        refs += chain_of(v)
+    for table in ("routing", "surface_reviewers"):
+        for reviewers in CONFIG[table].values():
+            for v in reviewers.values():
+                refs += chain_of(v)
+    return list(dict.fromkeys(refs))
+
+
+def cmd_doctor():
+    bad = 0
+    providers = sorted({parse_ref(r)[0] for r in used_refs()})
+    for name in providers:
+        if name == "claude":
+            ok = shutil.which("claude") is not None
+            print(f"{'ok ' if ok else 'BAD'}  claude: runs as Claude Code subagents"
+                  + ("" if ok else " (`claude` isn't on PATH)"))
+            bad += not ok
+            continue
+        conf = provider_conf(name)
+        kind = conf["type"]
+        if kind == "openai-chat":
+            key_env = conf.get("api_key_env")
+            if key_env and not os.environ.get(key_env):
+                print(f"BAD  {name}: ${key_env} isn't set")
+                bad += 1
+                continue
+            headers = {"Authorization": f"Bearer {os.environ[key_env]}"} if key_env else {}
+            req = urllib.request.Request(conf["base_url"].rstrip("/") + "/models", headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    n = len(json.loads(resp.read()).get("data", []))
+                print(f"ok   {name}: {conf['base_url']} answers ({n} models)")
+            except Exception as e:  # noqa: BLE001 - report any failure
+                print(f"BAD  {name}: {conf['base_url']}: {e}")
+                bad += 1
+        else:
+            binary = conf.get("bin") or {"codex-cli": "codex", "opencode-cli": "opencode",
+                                          "aider-cli": "aider"}.get(kind)
+            ok = conf.get("command") or shutil.which(binary or "")
+            print(f"{'ok ' if ok else 'BAD'}  {name}: {kind}" + ("" if ok else f" (`{binary}` isn't on PATH)"))
+            bad += not ok
+    sys.exit(1 if bad else 0)
+
+
+def main(argv):
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(__doc__.strip())
+        return
+    cmd, args = argv[0], argv[1:]
+    if cmd == "plan" and len(args) == 2:
+        cmd_plan(*args)
+    elif cmd == "run" and len(args) >= 2:
+        role, job_arg, rest = args[0], args[1], args[2:]
+        opts = {"--round": None, "--port": None, "--note": None}
+        while rest:
+            flag = rest.pop(0)
+            if flag not in opts or not rest:
+                die(f"bad option {flag}")
+            opts[flag] = rest.pop(0)
+        cmd_run(role, job_arg, int(opts["--round"]) if opts["--round"] else None,
+                opts["--port"], opts["--note"])
+    elif cmd == "models" and not args:
+        cmd_models()
+    elif cmd == "doctor" and not args:
+        cmd_doctor()
+    else:
+        die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
