@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Update the separately licensed Software Factory tooling to v2.2.0. Google Drive sign-in can reuse the local Composio CLI, and Factory dashboard sharing is opt-in and private to Tailscale. Existing project configuration is unchanged.
+
 ## 1.0.3
 
 - **Agents in containers can reach Paperclip's MCP servers.** Paperclip addresses the "Paperclip projects" and "Paperclip connections" MCP servers as the engine's loopback port, which inside a container is the container's own loopback, so every connection was refused (ECONNREFUSED). The provider now gives each container that port through an SSH reverse forward, held for as long as it holds the container, that ends at a small host-side relay. The relay forwards only those routes (`GET`/`POST /mcp/runtime-tools`, `POST /api/mcp/project-tools`), passes the agent's own bearer token through untouched, and drops cookies and other headers. The engine stays bound to host loopback and keeps requiring Paperclip's authentication. Existing containers are prepared the first time a command runs in them; new templates ship the sshd setting.

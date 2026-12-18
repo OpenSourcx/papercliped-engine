@@ -1,193 +1,481 @@
 #!/usr/bin/env python3
-"""Composio: the factory's OAuth broker for apps like Google Drive.
+"""Composio: Google Drive sign-in for job backups, through the Composio CLI.
 
-Composio keeps the Google sign-in (its own managed OAuth app, so you need no
-Google Cloud project). The factory keeps only ids that aren't secret, in
-config.json `backups.composio`: user_id, auth_config_id, connected_account_id.
-Your Composio API key stays on this machine: COMPOSIO_API_KEY in your
-environment, or saved in ~/.factory/secrets.json (settings window, Providers
-tab, or `factory/bin/settings key set COMPOSIO_API_KEY`). Never in git.
+The factory holds no Composio key. It runs the `composio` CLI that you install
+and sign in to on the machine the board runs on (in WSL if the board runs in
+WSL, in Windows if it runs in Windows), and asks it:
+
+  composio whoami                                    are you signed in?
+  composio connections list --toolkit googledrive    is Google Drive connected?
+  composio link googledrive                          Google's consent, only when no
+                                                     Drive account is connected yet
+  composio execute <TOOL> -d - --account <id>        run a Drive tool as that account
+
+It never runs `composio connections remove`, `composio logout`, or anything
+else that changes an account you already have, and it never turns backups on.
+config.json keeps only the id of the Drive account to use (not a secret), in
+backups.composio.connected_account_id, and only after you picked it or it was
+the only one.
 
 Usage:
-  factory/bin/composio status    is the key there, and is Google Drive connected
-  factory/bin/composio connect   print a Connect Link for Google Drive, wait for
-                                 you to finish signing in, then save the ids
-
-Talks to Composio's REST API with Python's standard library: no SDK install.
+  factory/bin/composio status      where things stand and what to do next
+  factory/bin/composio connect     connect Google Drive (Google's consent page opens
+                                   in your browser); does nothing if one is connected
+  factory/bin/composio use <id>    pick which connected Drive account backups use,
+                                   when you have more than one
 """
 
-import getpass
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".factory")).expanduser()
-API = os.environ.get("COMPOSIO_BASE_URL", "https://backend.composio.dev").rstrip("/")
-KEY_ENV = "COMPOSIO_API_KEY"
 TOOLKIT = "googledrive"
+LEGACY_KEY_ENV = "COMPOSIO_API_KEY"  # the pasted key of early v2.1: no longer read
+INSTALL_SH = "curl -fsSL https://composio.dev/install | sh"
+INSTALL_PS = "irm https://raw.githubusercontent.com/ComposioHQ/composio/next/install.ps1 | iex"
+
+# Commands this file must never run, whatever calls it: they change accounts you have.
+NEVER = [("connections", "remove"), ("logout",), ("dev", "connected-accounts", "remove")]
+
+STATES = {
+    "cli_missing": "Composio CLI isn't installed",
+    "signed_out": "Signed out of Composio",
+    "drive_disconnected": "Google Drive isn't connected",
+    "drive_choose": "More than one Google Drive account",
+    "drive_connected": "Google Drive connected",
+    "error": "Couldn't check Composio",
+    "unknown": "Not checked yet",
+}
 
 
 class ComposioError(Exception):
     pass
 
 
-def api_key():
-    if os.environ.get(KEY_ENV):
-        return os.environ[KEY_ENV]
-    try:
-        return json.loads((HOME / "secrets.json").read_text()).get(KEY_ENV)
-    except (OSError, ValueError):
-        return None
+class AlreadyConnected(ComposioError):
+    pass
 
 
-def call(method, path, body=None, query=None, timeout=60):
-    key = api_key()
-    if not key:
-        raise ComposioError(f"no Composio API key: save {KEY_ENV} in the settings window (Project tab, Job backups) "
-                            f"or run `factory/bin/settings key set {KEY_ENV}`")
-    url = API + path + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"x-api-key": key, "Content-Type": "application/json",
-                                          "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as e:
+# ---- Where we run -------------------------------------------------------------
+
+
+def host(plat=None, env=None, proc_version=None):
+    """native Windows, WSL, Mac or Linux: the CLI has to be on the same one as the board."""
+    plat = plat or sys.platform
+    env = os.environ if env is None else env
+    if plat.startswith("win"):
+        return {"kind": "windows", "label": "native Windows"}
+    if plat == "darwin":
+        return {"kind": "mac", "label": "macOS"}
+    if proc_version is None:
         try:
-            err = json.loads(e.read() or b"{}").get("error") or {}
-            msg = err.get("message") if isinstance(err, dict) else str(err)
-        except ValueError:
-            msg = None
-        if e.code == 401:
-            raise ComposioError("Composio didn't accept the API key (HTTP 401)")
-        raise ComposioError(f"Composio said HTTP {e.code}" + (f": {msg}" if msg else ""))
-    except (urllib.error.URLError, TimeoutError) as e:
-        raise ComposioError(f"couldn't reach Composio: {getattr(e, 'reason', e)}")
+            proc_version = Path("/proc/version").read_text(errors="replace")
+        except OSError:
+            proc_version = ""
+    if plat == "linux" and (env.get("WSL_DISTRO_NAME") or env.get("WSL_INTEROP") or "microsoft" in proc_version.lower()):
+        distro = env.get("WSL_DISTRO_NAME")
+        return {"kind": "wsl", "label": f"WSL ({distro})" if distro else "WSL"}
+    return {"kind": "linux", "label": "Linux"}
+
+
+def install_hint(kind):
+    if kind == "windows":
+        return {"say": "Install the Composio CLI in PowerShell on this Windows machine (Composio calls Windows "
+                       "support experimental), then open a new terminal and restart the board",
+                "command": INSTALL_PS}
+    where = {"wsl": "in your WSL terminal: the board runs in WSL, so a Windows copy doesn't count",
+             "mac": "in Terminal", "linux": "in a terminal"}[kind]
+    return {"say": f"Install the Composio CLI {where}, then open a new terminal and restart the board",
+            "command": INSTALL_SH}
+
+
+def find_cli(kind=None):
+    """The composio binary on this machine, or None. The board may run without
+    your shell's PATH, so the installer's own folders are checked too."""
+    override = os.environ.get("FACTORY_COMPOSIO_CLI")
+    if override:
+        return override if Path(override).is_file() else None
+    found = shutil.which("composio")
+    if found:
+        return found
+    kind = kind or host()["kind"]
+    home = Path.home()
+    names = ([home / ".composio" / "composio.exe", home / ".composio" / "bin" / "composio.exe"] if kind == "windows"
+             else [home / ".local" / "bin" / "composio", home / ".composio" / "composio",
+                   home / ".composio" / "bin" / "composio"])
+    for p in names:
+        if p.is_file() and (kind == "windows" or os.access(p, os.X_OK)):
+            return str(p)
+    return None
+
+
+def windows_copy_from_wsl():
+    """In WSL: is there a Windows composio.exe on PATH? Only to explain why it doesn't count."""
+    return bool(shutil.which("composio.exe"))
+
+
+# ---- Running the CLI ----------------------------------------------------------
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+TOKENISH = re.compile(r"\b(?:uak|ak|sk|pk|key|tok|token)_[A-Za-z0-9_\-]{6,}|\b[A-Za-z0-9_\-]{32,}\b")
+
+
+def clean(text, limit=300):
+    """CLI output made safe to show or log: no colour codes, nothing that looks
+    like a key, one short paragraph."""
+    text = ANSI.sub("", text or "")
+    text = TOKENISH.sub("[hidden]", text)
+    text = " ".join(text.split())
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def run(cli, args, input=None, timeout=60):
+    for bad in NEVER:
+        if tuple(args[:len(bad)]) == bad:
+            raise ComposioError(f"refused to run `composio {' '.join(bad)}`: the factory never changes your accounts")
+    env = {**os.environ, "NO_COLOR": "1", "FORCE_COLOR": "0"}
+    kw = {}
+    if sys.platform.startswith("win"):
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        return json.loads(raw or b"{}")
+        res = subprocess.run([cli, *args], input=input, capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=timeout, env=env, **kw)
+    except subprocess.TimeoutExpired:
+        raise ComposioError(f"`composio {args[0]}` didn't answer in {timeout} seconds")
+    except OSError as e:
+        raise ComposioError(f"couldn't run the Composio CLI ({e.strerror or e})")
+    return res.returncode, res.stdout or "", res.stderr or ""
+
+
+def json_in(text):
+    """The JSON value in a command's stdout (it may follow other lines)."""
+    text = ANSI.sub("", text or "").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
     except ValueError:
-        raise ComposioError("Composio answered with something that isn't JSON")
+        pass
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in "{[":
+            try:
+                return dec.raw_decode(text[i:])[0]
+            except ValueError:
+                continue
+    return None
+
+
+def signed_out_message(text):
+    t = (text or "").lower()
+    return any(s in t for s in ("not logged in", "composio login", "log in", "login required", "logged out"))
+
+
+# ---- State ----------------------------------------------------------------------
 
 
 def settings_of(config):
     c = dict((config.get("backups") or {}).get("composio") or {})
-    c.setdefault("user_id", "")
     c.setdefault("folder", "factory-backups")
-    if not c["user_id"]:
-        c["user_id"] = "factory-" + re.sub(r"[^A-Za-z0-9_-]", "-", getpass.getuser() or "me")
     return c
 
 
-def find_auth_config():
-    """An existing Google Drive auth config in your Composio project, if any."""
-    res = call("GET", "/api/v3.1/auth_configs", query={"toolkit_slug": TOOLKIT, "limit": 50})
-    for item in res.get("items") or []:
-        slug = ((item.get("toolkit") or {}).get("slug") or "").lower()
-        if slug == TOOLKIT and (item.get("status") or "ENABLED").upper() == "ENABLED" and item.get("id"):
-            return item["id"]
+def legacy_key_saved():
+    """Is the old pasted key still in ~/.factory/secrets.json? Only whether: never its value."""
+    try:
+        return bool(json.loads((HOME / "secrets.json").read_text()).get(LEGACY_KEY_ENV))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def drive_accounts(cli):
+    """Your ACTIVE Google Drive accounts, as `connections list` shows them."""
+    rc, out, err = run(cli, ["connections", "list", "--toolkit", TOOLKIT])
+    if rc != 0:
+        if signed_out_message(err + out):
+            raise ComposioError("signed out")
+        raise ComposioError(clean(err or out) or f"`composio connections list` exited {rc}")
+    data = json_in(out)
+    if isinstance(data, dict) and isinstance(data.get("items"), list):  # `link --list` shape
+        items = data["items"]
+    elif isinstance(data, dict):
+        items = data.get(TOOLKIT) or []
+    elif isinstance(data, list):
+        items = data
+    else:
+        raise ComposioError("`composio connections list` didn't print the JSON this factory expects")
+    accounts = []
+    for a in items:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str):
+            continue
+        if str(a.get("status", "")).upper() != "ACTIVE":
+            continue
+        slug = ((a.get("toolkit") or {}).get("slug") if isinstance(a.get("toolkit"), dict) else None) or TOOLKIT
+        if slug != TOOLKIT:
+            continue
+        accounts.append({k: a.get(k) for k in ("id", "alias", "word_id", "display_name") if a.get(k) is not None})
+    return accounts
+
+
+def pick(accounts, saved):
+    """(account id to use, state). Reuses the saved one, or the only one; never
+    picks among several on its own."""
+    ids = [a["id"] for a in accounts]
+    if saved and saved in ids:
+        return saved, "drive_connected"
+    if saved and ids:
+        return None, "drive_choose"  # the saved account is gone: a silent switch would be a pick
+    if not saved and len(ids) == 1:
+        return ids[0], "drive_connected"
+    if len(ids) > 1:
+        return None, "drive_choose"
+    return None, "drive_disconnected"
+
+
+def next_step(state, kind, enabled):
+    if state == "cli_missing":
+        return {**install_hint(kind), "action": None}
+    if state == "signed_out":
+        return {"say": "Sign in to Composio: your browser opens Composio’s sign-in", "command": "composio login",
+                "action": "login"}
+    if state == "drive_disconnected":
+        return {"say": "Connect Google Drive: Google’s consent page opens in your browser",
+                "command": "factory/bin/composio connect", "action": "connect"}
+    if state == "drive_choose":
+        return {"say": "Pick which Google Drive account job backups use", "command": "factory/bin/composio use <id>",
+                "action": "choose"}
+    if state == "drive_connected":
+        return None if enabled else {"say": "Ready. Job backups stay off until you turn them on", "command": None,
+                                     "action": None}
+    if state == "error":
+        return {"say": "Run `composio whoami` in a terminal on this machine to see what’s wrong",
+                "command": "composio whoami", "action": None}
     return None
 
 
-def ensure_auth_config(c):
-    if c.get("auth_config_id"):
-        return c["auth_config_id"]
-    found = find_auth_config()
-    if found:
-        return found
-    res = call("POST", "/api/v3.1/auth_configs",
-               {"toolkit": {"slug": TOOLKIT},
-                "auth_config": {"type": "use_composio_managed_auth", "name": "Software factory: Google Drive"}})
-    ac = (res.get("auth_config") or {}).get("id") or res.get("id")
-    if not ac:
-        raise ComposioError("Composio didn't return an auth config id")
-    return ac
-
-
-def start_link(c, callback_url=None):
-    """A Connect Link (good for about 10 minutes). Open it, sign in to Google;
-    the connected account turns ACTIVE when you're done."""
-    ac = ensure_auth_config(c)
-    body = {"auth_config_id": ac, "user_id": c["user_id"]}
-    if callback_url:
-        body["callback_url"] = callback_url
-    res = call("POST", "/api/v3.1/connected_accounts/link", body)
-    url, account = res.get("redirect_url"), res.get("connected_account_id") or res.get("id")
-    if not url or not url.startswith("https://"):
-        raise ComposioError("Composio didn't return a Connect Link")
-    return {"redirect_url": url, "connected_account_id": account, "auth_config_id": ac, "user_id": c["user_id"]}
-
-
-def account_status(c, account_id=None):
-    """ACTIVE, INITIATED, EXPIRED, FAILED... or None when there's no account."""
-    account_id = account_id or c.get("connected_account_id")
-    query = {"user_ids": c["user_id"], "toolkit_slugs": TOOLKIT}
-    if account_id:
-        query["connected_account_ids"] = account_id
-    items = call("GET", "/api/v3.1/connected_accounts", query=query).get("items") or []
-    if not items:
-        return None
-    return (items[0].get("status") or "").upper() or None
-
-
-def status(config):
-    """For the settings window and `status`: never raises."""
+def status(config, live=True):
+    """For the settings window, `backup status` and `composio status`: never raises,
+    and never holds a key, a token or a sign-in link."""
     c = settings_of(config)
-    info = {"key": bool(api_key()), "key_env": KEY_ENV, "user_id": c["user_id"],
-            "connected_account_id": c.get("connected_account_id") or None,
-            "folder": c["folder"], "state": None, "connected": False, "error": None}
-    if not info["key"]:
-        info["error"] = f"no {KEY_ENV} saved"
+    h = host()
+    saved = c.get("connected_account_id") or None
+    info = {"state": "unknown", "host": h["kind"], "host_label": h["label"], "cli": None, "signed_in": None,
+            "email": None, "accounts": [], "connected_account_id": saved, "using": None, "folder": c["folder"],
+            "connected": False, "message": "", "next": None, "error": None, "note": None,
+            "legacy_key_saved": legacy_key_saved()}
+    enabled = bool((config.get("backups") or {}).get("enabled"))
+
+    def done(state, error=None, note=None):
+        info["state"], info["message"] = state, STATES[state]
+        info["error"], info["note"] = error, note
+        info["connected"] = state == "drive_connected"
+        info["next"] = next_step(state, h["kind"], enabled)
         return info
-    if not info["connected_account_id"]:
-        return info
+
+    cli = find_cli(h["kind"])
+    if not cli:
+        note = ("There is a Windows copy (composio.exe), but this board runs in WSL and can’t use it."
+                if h["kind"] == "wsl" and windows_copy_from_wsl() else None)
+        return done("cli_missing", note=note)
+    info["cli"] = cli
+    if not live:
+        return done("unknown")
     try:
-        info["state"] = account_status(c)
-        info["connected"] = info["state"] == "ACTIVE"
+        rc, out, err = run(cli, ["whoami"], timeout=30)
     except ComposioError as e:
-        info["error"] = str(e)
-    return info
+        return done("error", str(e))
+    if rc != 0:
+        if signed_out_message(err + out):
+            info["signed_in"] = False
+            return done("signed_out")
+        return done("error", clean(err or out) or f"`composio whoami` exited {rc}")
+    info["signed_in"] = True
+    me = json_in(out)
+    if isinstance(me, dict) and isinstance(me.get("email"), str):
+        info["email"] = me["email"]
+    try:
+        info["accounts"] = drive_accounts(cli)
+    except ComposioError as e:
+        if str(e) == "signed out":
+            info["signed_in"] = False
+            return done("signed_out")
+        return done("error", str(e))
+    info["using"], state = pick(info["accounts"], saved)
+    note = None
+    if saved and not info["using"]:
+        note = "The Drive account this project used isn’t connected any more."
+    return done(state, note=note)
+
+
+# ---- Acting ---------------------------------------------------------------------
+
+
+def need_cli():
+    cli = find_cli()
+    if not cli:
+        raise ComposioError("the Composio CLI isn't installed on this machine: " + install_hint(host()["kind"])["command"])
+    return cli
+
+
+def start_link():
+    """Google's consent for a new Drive connection, without waiting: the link to
+    open and the pending account's id. Call only when no Drive account is ACTIVE;
+    the CLI itself also refuses a second account that has no alias."""
+    cli = need_cli()
+    rc, out, err = run(cli, ["link", TOOLKIT, "--no-wait", "--no-browser"], timeout=90)
+    if rc != 0:
+        if "already exists" in (err + out).lower():
+            raise AlreadyConnected("a Google Drive account is already connected; nothing was changed")
+        if signed_out_message(err + out):
+            raise ComposioError("signed out of Composio: run `composio login` first")
+        raise ComposioError(clean(err or out) or f"`composio link` exited {rc}")
+    data = json_in(out)
+    url = data.get("redirect_url") if isinstance(data, dict) else None
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ComposioError("`composio link` didn't print a consent link")
+    return {"redirect_url": url, "connected_account_id": data.get("connected_account_id")}
+
+
+_login = []  # the board's background `composio login --poll`, so it starts only once
+
+
+def start_login():
+    """Composio's sign-in, for the board: the link to open in the browser, and a
+    background `composio login --poll` that finishes it once you've signed in.
+    The CLI keeps the credential (in your OS keyring); the factory never sees it."""
+    cli = need_cli()
+    rc, out, err = run(cli, ["login", "--no-wait", "--no-browser"], timeout=60)
+    text = ANSI.sub("", out + "\n" + err)
+    if "already logged in" in text.lower():
+        return {"url": None, "already": True}
+    urls = re.findall(r"https://[^\s'\"<>()]+", text)
+    if rc != 0 or not urls:
+        raise ComposioError("the CLI didn't give a sign-in link here: run `composio login` in a terminal on this machine")
+    if not (_login and _login[0].poll() is None):
+        kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform.startswith("win"):
+            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            kw["start_new_session"] = True
+        _login[:] = [subprocess.Popen([cli, "login", "--poll", "--timeout", "600"], **kw)]
+    return {"url": urls[0], "already": False}
+
+
+_account_cache = {}
+
+
+def account_for(c):
+    """The Drive account to run tools as: the saved one, or the only one."""
+    saved = c.get("connected_account_id") or None
+    if saved in _account_cache:
+        return _account_cache[saved]
+    cli = need_cli()
+    try:
+        accounts = drive_accounts(cli)
+    except ComposioError as e:
+        if str(e) == "signed out":
+            raise ComposioError("signed out of Composio: run `composio login`")
+        raise
+    use, state = pick(accounts, saved)
+    if state == "drive_choose":
+        raise ComposioError("more than one Google Drive account is connected: pick one in the settings window "
+                            "or with `factory/bin/composio use <id>`")
+    if not use:
+        raise ComposioError("Google Drive isn't connected: connect it in the settings window or with "
+                            "`factory/bin/composio connect`")
+    _account_cache[saved] = use
+    return use
 
 
 def execute(c, slug, arguments):
-    """Run one of Composio's tools as this user's connected account."""
-    body = {"user_id": c["user_id"], "version": "latest", "arguments": arguments}
-    if c.get("connected_account_id"):
-        body["connected_account_id"] = c["connected_account_id"]
-    res = call("POST", f"/api/v3.1/tools/execute/{slug}", body, timeout=120)
-    if not res.get("successful", False):
-        raise ComposioError(f"{slug} failed: {res.get('error') or 'no reason given'}")
+    """Run one of Composio's Drive tools through the CLI. Arguments go in on
+    stdin, so a large backup never hits the command-line length limit."""
+    cli = need_cli()
+    account = account_for(c)
+    rc, out, err = run(cli, ["execute", slug, "-d", "-", "--account", account],
+                       input=json.dumps(arguments), timeout=180)
+    res = json_in(out)
+    if isinstance(res, dict) and res.get("storedInFile") and isinstance(res.get("outputFilePath"), str):
+        try:  # the CLI keeps answers over 40 KB in a file and prints where
+            res = json.loads(Path(res["outputFilePath"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ComposioError(f"{slug}: couldn't read the answer the CLI saved")
+    if not isinstance(res, dict):
+        if signed_out_message(err + out):
+            raise ComposioError("signed out of Composio: run `composio login`")
+        raise ComposioError(f"{slug} failed: {clean(err or out) or f'exit {rc}'}")
+    if rc != 0 or not res.get("successful", False):
+        why = res.get("error") or clean(err) or "no reason given"
+        raise ComposioError(f"{slug} failed: {clean(why if isinstance(why, str) else json.dumps(why))}")
     return res.get("data") or {}
 
 
-# ---- Command line -----------------------------------------------------------
+# ---- Saving the one id ----------------------------------------------------------
+
+
+def settings_module():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("factory_settings", str(REPO / "factory" / "bin" / "settings"))
+    spec = importlib.util.spec_from_loader("factory_settings", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def save_account(project, account_id, settings=None):
+    """Write the chosen Drive account's id (not a secret) to config.json. Touches
+    nothing else: backups stay on or off as they were."""
+    settings = settings or settings_module()
+    config, version = settings.read_config(project)
+    config.setdefault("backups", {}).setdefault("composio", {})["connected_account_id"] = account_id
+    return settings.write_config(project, config, version)
+
+
+def choose(project, account_id, settings=None):
+    """Pick one of your ACTIVE Drive accounts for this project."""
+    accounts = drive_accounts(need_cli())
+    if account_id not in [a["id"] for a in accounts]:
+        raise ComposioError(f"{account_id} isn't one of your connected Google Drive accounts")
+    _account_cache.clear()
+    return save_account(project, account_id, settings)
+
+
+# ---- Command line ---------------------------------------------------------------
 
 
 def read_config():
     return json.loads((REPO / "factory" / "config.json").read_text())
 
 
-def save_ids(link):
-    """Write the non-secret ids into config.json through the settings module,
-    which keeps a copy of the old file in ~/.factory/backups."""
-    import importlib.machinery
-    import importlib.util
-    loader = importlib.machinery.SourceFileLoader("factory_settings", str(REPO / "factory" / "bin" / "settings"))
-    spec = importlib.util.spec_from_loader("factory_settings", loader)
-    settings = importlib.util.module_from_spec(spec)
-    loader.exec_module(settings)
-    config, version = settings.read_config(REPO)
-    b = config.setdefault("backups", {})
-    comp = b.setdefault("composio", {})
-    comp.update({k: link[k] for k in ("user_id", "auth_config_id", "connected_account_id") if link.get(k)})
-    settings.write_config(REPO, config, version)
+def describe(a):
+    extra = [x for x in (a.get("alias"), a.get("display_name"), a.get("word_id")) if x]
+    return a["id"] + (f" ({', '.join(extra)})" if extra else "")
+
+
+def print_status(s):
+    print(f"{s['message']} (board host: {s['host_label']})")
+    if s.get("email"):
+        print(f"composio account: {s['email']}")
+    if s["state"] == "drive_connected":
+        print(f"google drive account: {s['using']}")
+    if s["state"] == "drive_choose":
+        for a in s["accounts"]:
+            print(f"  {describe(a)}")
+    for line in (s.get("note"), s.get("error")):
+        if line:
+            print(line)
+    if s.get("next"):
+        print(f"next: {s['next']['say']}" + (f"\n  {s['next']['command']}" if s["next"].get("command") else ""))
+    if s.get("legacy_key_saved"):
+        print(f"an old pasted {LEGACY_KEY_ENV} is still saved in ~/.factory/secrets.json; the factory no longer "
+              f"uses it (remove it with: factory/bin/settings key remove {LEGACY_KEY_ENV})")
 
 
 def main(argv):
@@ -198,31 +486,33 @@ def main(argv):
         config = read_config()
         if argv[0] == "status":
             s = status(config)
-            if not s["key"]:
-                print(f"no Composio key: save {KEY_ENV} first")
-                return 1
-            print(f"user {s['user_id']}: Google Drive " +
-                  ("connected" if s["connected"] else f"not connected ({s['state'] or 'never linked'})") +
-                  (f"; {s['error']}" if s["error"] else ""))
+            print_status(s)
             return 0 if s["connected"] else 1
+        if argv[0] == "use":
+            if len(argv) != 2:
+                print("usage: factory/bin/composio use <connected account id>", file=sys.stderr)
+                return 2
+            choose(REPO, argv[1])
+            print(f"job backups will use Google Drive account {argv[1]}")
+            return 0
         if argv[0] == "connect":
-            link = start_link(settings_of(config))
-            save_ids(link)
-            print("Open this link and sign in to Google (it works for about 10 minutes):\n")
-            print(f"  {link['redirect_url']}\n")
-            print("Waiting for you to finish...", flush=True)
-            c = settings_of(read_config())
-            for _ in range(120):
-                state = account_status(c, link["connected_account_id"])
-                if state == "ACTIVE":
-                    print("Google Drive is connected. Job backups can use it now.")
-                    return 0
-                if state in {"FAILED", "EXPIRED"}:
-                    print(f"the sign-in ended as {state}; run connect again")
-                    return 1
-                time.sleep(5)
-            print("still waiting after 10 minutes; run `factory/bin/composio status` once you've signed in")
-            return 1
+            s = status(config)
+            if s["state"] == "drive_connected":
+                print(f"Google Drive is already connected ({s['using']}); nothing to do.")
+                return 0
+            if s["state"] != "drive_disconnected":
+                print_status(s)
+                return 1
+            # The CLI's own flow: it opens Google's consent and waits until the account is ACTIVE.
+            rc = subprocess.call([s["cli"], "link", TOOLKIT])
+            after = status(read_config())
+            if after["state"] == "drive_connected":
+                if not after["connected_account_id"]:
+                    save_account(REPO, after["using"])
+                print(f"Google Drive is connected ({after['using']}). Job backups can use it once you turn them on.")
+                return 0
+            print_status(after)
+            return rc or 1
         print(f"unknown command {argv[0]!r}\n\n{__doc__.strip()}", file=sys.stderr)
         return 2
     except ComposioError as e:

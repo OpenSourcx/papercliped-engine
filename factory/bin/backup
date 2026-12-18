@@ -9,9 +9,10 @@ Turn it on in the board's settings (Project tab) or config.json `backups`:
               "rclone":   {"remote": "gdrive", "folder": "factory-backups"},
               "repo":     {"branch": "factory-jobs", "push": true}}
 
-  to: composio  Google Drive through Composio, which keeps the Google sign-in
-                (its managed OAuth: no Google Cloud project). Connect it in the
-                settings window or with `factory/bin/composio connect`. Each job
+  to: composio  Google Drive through the Composio CLI on this machine, which keeps
+                the Composio and Google sign-ins (no key in the factory, no Google
+                Cloud project). Sign in with `composio login`, then connect Drive in
+                the settings window or with `factory/bin/composio connect`. Each job
                 is one file, <folder>/<project>/<job-id>.factory-job.json, rewritten
                 in place on each backup.
   to: rclone    Google Drive through rclone, for machines without Composio
@@ -169,13 +170,12 @@ class ComposioDrive:
 
     def ready(self):
         s = self.cz.status(CONFIG)
-        if not s["key"]:
-            return False, f"no Composio API key: save {s['key_env']} in the settings window (Project tab, Job backups)"
         if not s["connected"]:
-            return False, ("Google Drive isn't connected through Composio yet: connect it in the settings "
-                           "window (Project tab) or run `factory/bin/composio connect`"
-                           + (f" ({s['error']})" if s["error"] else ""))
-        return True, f"Google Drive via Composio, in {self.folder}/{self.project}"
+            step = s.get("next") or {}
+            why = s["message"] + (f" ({s['error']})" if s.get("error") else "")
+            return False, (f"{why}: {step['say']}" + (f": {step['command']}" if step.get("command") else "")
+                           if step else why)
+        return True, f"Google Drive via Composio ({s['using']}), in {self.folder}/{self.project}"
 
     def find(self, name, parent=None, folder=False):
         query = f"name = '{q(name)}' and trashed = false"

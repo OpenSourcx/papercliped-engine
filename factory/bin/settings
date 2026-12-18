@@ -388,15 +388,8 @@ def backups_status(project, config, live=True):
     to = b.get("to", "composio")
     info = {"enabled": bool(b.get("enabled")), "to": to}
     if to == "composio":
-        cz = composio_module()
-        if live:
-            info["composio"] = cz.status(config)
-        else:
-            c = cz.settings_of(config)
-            info["composio"] = {"key": bool(cz.api_key()), "key_env": cz.KEY_ENV, "user_id": c["user_id"],
-                                "connected_account_id": c.get("connected_account_id") or None,
-                                "folder": c["folder"], "state": None, "connected": None, "error": None}
-        info["connected"] = info["composio"]["connected"]
+        info["composio"] = composio_module().status(config, live=live)
+        info["connected"] = info["composio"]["connected"] if live else None
     elif to in {"rclone", "drive"}:
         r = b.get("rclone") or b.get("drive") or {}
         remote = r.get("remote", "gdrive")
@@ -1346,10 +1339,12 @@ def cli_backups(rest):
     print(f"job backups: {'on' if info['enabled'] else 'off'}, to {info['to']}")
     if info.get("composio") is not None:
         c = info["composio"]
-        key = key_state(c["key_env"])
-        print(f"composio key: {key['masked'] + ' (' + key['from'] + ')' if key['set'] else 'not saved (' + c['key_env'] + ')'}")
-        print(f"google drive: {'connected' if c['connected'] else 'not connected'}"
-              + (f" ({c['state']})" if c.get("state") else "") + (f"; {c['error']}" if c.get("error") else ""))
+        print(f"composio: {c['message']} (board host: {c['host_label']})"
+              + (f"; {c['error']}" if c.get("error") else ""))
+        if c.get("using"):
+            print(f"google drive account: {c['using']}")
+        if c.get("next"):
+            print(f"next: {c['next']['say']}" + (f": {c['next']['command']}" if c["next"].get("command") else ""))
         print(f"folder: {c['folder']}")
     elif "remote" in info:
         print(f"rclone: {'installed' if info['rclone'] else 'not installed'}; remote {info['remote']} "

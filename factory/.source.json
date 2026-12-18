@@ -1,7 +1,6 @@
 {
   "repo": "KpnWorld/software-factory",
-  "clone": "/home/kpnintel/software-factory",
-  "ref": "origin/main",
-  "commit": "82fde29d965372f5a7d97129794b6c35fd8e56b8",
-  "updated_at": "2026-12-18T05:36:43Z"
+  "ref": "v2.2.0",
+  "commit": "04d23e1bd66d37babf5f9020558e232c07c204f4",
+  "updated_at": "2026-12-18T14:31:50Z"
 }
