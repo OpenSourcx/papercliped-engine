@@ -63,6 +63,33 @@ Three rules apply to every gate:
 G1 and G2 are both currently unopened: `A03` has never executed a real model, and `A04` was explicitly not
 tested in the 2026-11-30 nested run.
 
+## Timeline
+
+TL;DR: Proposed dates from 2026-12-18 to the final product, which is G5 (a release-qualified declared
+supported scope, per the [manifesto](../MANIFESTO.md)). The v2 goals come after that.
+
+Every date below is a **proposed target, not a commitment**. A gate opens on verification only, whatever the
+calendar says, and a missed window moves the later windows rather than skipping the gate. Status is `done`,
+`in progress` or `not started`, copied from [release acceptance](validation/RELEASE-ACCEPTANCE.md).
+
+| Milestone | Proposed target window | Status | Depends on | Acceptance IDs |
+| --- | --- | --- | --- | --- |
+| G0 Repository cleanup and governance | 2026-12-18 onward, continuous | in progress | Nothing | no acceptance row |
+| G1 Model Orc | 2027-01-04 to 2027-03-31 | not started (unopened): code exists, verification has not happened (`A03` BLOCKED) | [M11](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (what counts as an authorized model) | `A03` |
+| G2 ACP container setup and lifecycle | 2027-01-04 to 2027-03-31, parallel with G1 | not started (unopened): code exists, verification has not happened (`A04` NOT RUN) | [M12](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (sandbox network) | `A04` |
+| G3 Integrated remote agent acceptance | 2027-04-01 to 2027-06-30 | not started | G1 and G2 verified | `A05`, `A06`, `A07`, `A11` |
+| G4 Supported infrastructure and Pin | 2027-07-01 to 2027-09-30 | not started | G3; [M16](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (Agent Mode high-impact actions) | `A08`, `A09`, `A10` |
+| G5 Release qualification | 2027-10-01 to 2027-12-31 | not started | G4; [M4](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (`A13` migration scope); [M2](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) and [M3](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (release integrity) | `A01`, `A02`, `A12`, `A13`, `A14`, `A15` |
+| v2 goals | From 2028-01-01, open-ended | not started | G5 | no acceptance row |
+
+What the unchecked phase items feed, one line per gate:
+
+- G1: no unchecked phase item; it is `A03` verification of the existing routing code.
+- G2: no unchecked phase item; it is `A04` verification of the existing container lifecycle.
+- G3: "Run the broker against a real host" (Phase 1) and the container-session engine items (Phase 2).
+- G4: the Pin system skills and the unfinished console and IAC items (Phases 3 and 4).
+- G5: the installer clean-host tests and first release, the marketplace signing key (Phase 4), and the installer ISO and vault root key (Phase 5).
+
 ## Phase 1: the host core (in progress)
 
 - [x] Proxmox API client

@@ -6,7 +6,7 @@ documentation paths correspond to the current ones.
 This is the full map. [docs/README.md](README.md#code-map) keeps the short "where do I start?" table and
 links here. See [ADR 0011](decisions/0011-dedicated-repository-map.md) for why both exist.
 
-Accurate at commit `af74429` + this branch. The link check catches a broken path but **cannot** tell that a
+Accurate at commit `f858a5b` + this branch. The link check catches a broken path but **cannot** tell that a
 newly added top-level directory is missing from the tables below — add it when you add the directory.
 
 ## Current tree
@@ -17,7 +17,7 @@ Tracked file counts, top level:
 | --- | --- | --- |
 | [`apps/`](../apps/) | 430 | The browser console — the single UI. One workspace package. |
 | [`services/`](../services/) | 282 | The host service and the broker. Two workspace packages. |
-| [`docs/`](.) | 101 | All documentation, flat, plus `design/`, `evidence/`, `synth/`, `validation/`, `decisions/`. |
+| [`docs/`](.) | 106 | All documentation, flat, plus `design/`, `evidence/`, `synth/`, `validation/`, `decisions/`. |
 | [`packages/`](../packages/) | 87 | Nine shared libraries. |
 | [`deploy/`](../deploy/) | 48 | Host and worker installers, systemd units, distribution, installer simulations. |
 | [`plugins/`](../plugins/) | 47 | Two Paperclip provider plugins. Outside the pnpm workspace, own lockfiles. |
@@ -27,6 +27,9 @@ Tracked file counts, top level:
 | [`.github/`](../.github/) | 9 | Workflows, dependabot, PR and issue templates. |
 | [`marketplace/`](../marketplace/) | 2 | Published plugin catalog material and key rotation notes. |
 | [`engine/`](../engine/) | 2 | The pinned upstream Paperclip version and its lockfile. **Not a source fork.** |
+| [`factory/`](../factory/) | 19 | The vendored software factory that builds issues into PRs (see [AGENTS.md](../AGENTS.md#software-factory)). |
+| [`.claude/`](../.claude/) | 14 | Claude Code agent skills and settings. |
+| [`.agents/`](../.agents/) | 3 | Agent skills shared with other harnesses. |
 
 Root files: [`MANIFESTO.md`](../MANIFESTO.md), [`AGENTS.md`](../AGENTS.md), [`CLAUDE.md`](../CLAUDE.md),
 [`CONTRIBUTING.md`](../CONTRIBUTING.md), [`README.md`](../README.md), [`SECURITY.md`](../SECURITY.md)
