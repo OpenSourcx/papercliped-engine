@@ -63,32 +63,58 @@ Three rules apply to every gate:
 G1 and G2 are both currently unopened: `A03` has never executed a real model, and `A04` was explicitly not
 tested in the 2026-11-30 nested run.
 
-## Timeline
+## Release checklist
 
-TL;DR: Proposed dates from 2026-12-18 to the final product, which is G5 (a release-qualified declared
-supported scope, per the [manifesto](../MANIFESTO.md)). The v2 goals come after that.
+What remains between today and the final product, which is G5: a declared supported scope that passes
+[release acceptance](validation/RELEASE-ACCEPTANCE.md) on real supported infrastructure, per the
+[manifesto](../MANIFESTO.md). There are no dates here. A gate opens on verification only, and this list
+orders the work by dependency. Nothing below is ticked: a box is ticked when its evidence exists, in the
+environment named.
 
-Every date below is a **proposed target, not a commitment**. A gate opens on verification only, whatever the
-calendar says, and a missed window moves the later windows rather than skipping the gate. Status is `done`,
-`in progress` or `not started`, copied from [release acceptance](validation/RELEASE-ACCEPTANCE.md).
+### G0: repository cleanup and governance (continuous)
 
-| Milestone | Proposed target window | Status | Depends on | Acceptance IDs |
-| --- | --- | --- | --- | --- |
-| G0 Repository cleanup and governance | 2026-12-18 onward, continuous | in progress | Nothing | no acceptance row |
-| G1 Model Orc | 2027-01-04 to 2027-03-31 | not started (unopened): code exists, verification has not happened (`A03` BLOCKED) | [M11](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (what counts as an authorized model) | `A03` |
-| G2 ACP container setup and lifecycle | 2027-01-04 to 2027-03-31, parallel with G1 | not started (unopened): code exists, verification has not happened (`A04` NOT RUN) | [M12](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (sandbox network) | `A04` |
-| G3 Integrated remote agent acceptance | 2027-04-01 to 2027-06-30 | not started | G1 and G2 verified | `A05`, `A06`, `A07`, `A11` |
-| G4 Supported infrastructure and Pin | 2027-07-01 to 2027-09-30 | not started | G3; [M16](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (Agent Mode high-impact actions) | `A08`, `A09`, `A10` |
-| G5 Release qualification | 2027-10-01 to 2027-12-31 | not started | G4; [M4](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (`A13` migration scope); [M2](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) and [M3](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (release integrity) | `A01`, `A02`, `A12`, `A13`, `A14`, `A15` |
-| v2 goals | From 2028-01-01, open-ended | not started | G5 | no acceptance row |
+- [ ] **Do:** keep the docs index, repository map and decision records in step with the tree.
+  **Depends on:** nothing. **Evidence:** `node scripts/docs-links.mjs` reports 0 problems; no acceptance row.
 
-What the unchecked phase items feed, one line per gate:
+### G1: Model Orc
 
-- G1: no unchecked phase item; it is `A03` verification of the existing routing code.
-- G2: no unchecked phase item; it is `A04` verification of the existing container lifecycle.
-- G3: "Run the broker against a real host" (Phase 1) and the container-session engine items (Phase 2).
-- G4: the Pin system skills and the unfinished console and IAC items (Phases 3 and 4).
-- G5: the installer clean-host tests and first release, the marketplace signing key (Phase 4), and the installer ISO and vault root key (Phase 5).
+- [ ] **Do:** run a real authorized model through the routing path and record it; show a disallowed model or
+  provider, and an unavailable provider, failing closed.
+  **Depends on:** [M11](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (what counts as an authorized model). The code exists; verification has not happened.
+  **Evidence:** `A03` at `nested` or `real-host` (currently BLOCKED).
+
+### G2: ACP container setup and lifecycle
+
+- [ ] **Do:** provision, ready, execute, cancel and clean up a real agent container on the direct and ACP
+  lanes, with interrupted runs reconciled.
+  **Depends on:** [M12](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (sandbox network). Independent of G1. The code exists; verification has not happened.
+  **Evidence:** `A04` at `nested` or `real-host` (currently NOT RUN).
+
+### G3: integrated remote agent acceptance
+
+- [ ] **Do:** run the full lab on a disposable host with authorized test identities: remote prompting,
+  tenant isolation, policy and revocation, audit correlation. Includes running the broker against a real host
+  (Phase 1) and the container-session engine items (Phase 2).
+  **Depends on:** G1 and G2 verified. **Evidence:** `A05`, `A06`, `A07`, `A11`.
+
+### G4: supported infrastructure and Pin
+
+- [ ] **Do:** verify the declared host operations, Pin's mode gate and approvals, and scheduled team
+  delivery. Includes the Pin system skills and the unfinished console and IAC items (Phases 3 and 4).
+  **Depends on:** G3; [M16](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (Agent Mode high-impact action inventory).
+  **Evidence:** `A08`, `A09`, `A10`.
+
+### G5: release qualification (the final product)
+
+- [ ] **Do:** close the remaining mandatory rows: organizations and resource groups, failure and recovery at
+  full scope, upstream migration, and release integrity. Includes the installer clean-host tests and first
+  release, the marketplace signing key (Phase 4), and the installer ISO and vault root key (Phase 5).
+  **Depends on:** G4; [M4](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (`A13` migration scope); [M2](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) and [M3](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (release integrity).
+  **Evidence:** `A01`, `A02`, `A12`, `A13`, `A14`, `A15`, all at a qualifying environment class.
+
+### After G5: v2 goals
+
+- [ ] **Do:** the deferred items under "v2 goals" below. **Depends on:** G5. **Evidence:** no acceptance row.
 
 ## Phase 1: the host core (in progress)
 

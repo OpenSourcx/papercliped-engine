@@ -10,7 +10,7 @@
 | Use or work on features | [Machines](MACHINE.md), [cluster](CLUSTER.md), [disks](DISKS.md), [organizations](ORGS.md), [Pin and automations](PIN.md), [connectors](CONNECTORS.md), [workers](WORKER-FABRIC-GUIDE.md) |
 | Validate a change | [Contributor checks](../CONTRIBUTING.md), [end-to-end harness](E2E.md), [real-host report and test matrix](validation/README.md) |
 | Run an acceptance row | [Acceptance procedures](validation/ACCEPTANCE-PROCEDURES.md) and [the release gate](validation/RELEASE-ACCEPTANCE.md) |
-| Understand releases and planning | [Releasing](RELEASING.md), [updates](UPDATES.md), [changelog](../CHANGELOG.md), [roadmap](ROADMAP.md) and its [timeline](ROADMAP.md#timeline), [stable-v1 ledger](STABLE-V1-LEDGER.md) |
+| Understand releases and planning | [Releasing](RELEASING.md), [updates](UPDATES.md), [changelog](../CHANGELOG.md), [roadmap](ROADMAP.md) and its [release checklist](ROADMAP.md#release-checklist), [stable-v1 ledger](STABLE-V1-LEDGER.md) |
 | Know what the project promises, who decides, and what blocks a release | [Manifesto](../MANIFESTO.md), [governance](GOVERNANCE.md), [release acceptance](validation/RELEASE-ACCEPTANCE.md), [decision records](decisions/README.md) |
 | See how the governance set was reconciled, and where the documents still disagree | [Reconciliation](RECONCILIATION-2026-11-30.md), [comprehension exercises](validation/AGENT-COMPREHENSION-2026-11-30.md), [upstream practice review](UPSTREAM-PRACTICE-REVIEW.md) |
 | Contribute as an agent, or configure one | [Repository instructions](../AGENTS.md) |
