@@ -181,18 +181,18 @@ factory/bin/backup push --all          # copy every job now (the factory also pu
 factory/bin/backup list                # job ids in the backup
 factory/bin/backup get JOB [FILE]      # read an old job's file without restoring it
 factory/bin/backup pull JOB|--all      # restore into factory/jobs/ (--force replaces a local copy)
-factory/bin/composio status            # Composio key there, Google Drive connected?
-factory/bin/composio connect           # prints a Connect Link for the user to open
+factory/bin/composio status            # Composio CLI there, signed in, Google Drive connected?
+factory/bin/composio connect           # Google's consent via the CLI, only when none is connected
 ```
 
 To answer a question about an old job, or to give an agent context from one,
 read its files with `factory/bin/backup get JOB` (list) and
-`factory/bin/backup get JOB spec.md`. The Composio key is `COMPOSIO_API_KEY`
-in `~/.factory/secrets.json` or the environment: the user saves it with
-`factory/bin/settings key set COMPOSIO_API_KEY` or in the settings window.
-Never print, read or copy a key, and never open the Connect Link or sign in to
-Google for the user: give them the link. `config.json` holds only Composio's
-non-secret ids.
+`factory/bin/backup get JOB spec.md`. Drive backups go through the Composio
+CLI on the board's machine, which keeps its own sign-in; there is no key to
+save. Never run `composio logout` or `composio connections remove`, never
+pick between several Drive accounts for the user, and never sign in or approve
+Google's consent for them: tell them the next step `factory/bin/composio status`
+gives. `config.json` holds only the account id and folder.
 
 ## Send a fix back to the fork
 

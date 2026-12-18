@@ -1275,7 +1275,7 @@ const TABS = [
 ]
 const OWN_TABS = new Set(['roles', 'routing', 'surface_reviewers', 'providers', 'adaptive', 'memory', 'repo', 'output', 'backups'])
 const S = { project: null, data: null, draft: null, tab: 'project', providers: null, logins: {}, saving: false,
-  privacy: null, privacyLive: false, backups: null, machine: null, cz: null,
+  privacy: null, privacyLive: false, backups: null, machine: null, cz: null, tn: null, tnBusy: false,
   detect: null, detecting: false, ollamaUrl: '', or: null, orBusy: false }
 const clone = (x) => JSON.parse(JSON.stringify(x))
 const dirty = () => S.data && JSON.stringify(S.draft) !== JSON.stringify(S.data.config)
@@ -1337,6 +1337,7 @@ async function loadSettings() {
   renderSettings()
   loadProviders(false).then(() => loadProviders(true))
   if (S.data?.privacy) { loadPrivacy(); loadBackups() }
+  if (S.data?.machine?.plugin) loadTailnet()
   if (S.data) { loadDetect(); loadOpenRouter(false) }
 }
 
@@ -1350,6 +1351,14 @@ async function loadPrivacy() {
     S.privacyLive = true
     if (S.tab === 'project') renderSettings()
   } catch (err) { if (S.tab === 'project') sMsg(err.message, 'bad') }
+}
+
+// Tailscale on the machine hosting this board: read only, never signs in or changes Serve.
+async function loadTailnet() {
+  try {
+    S.tn = await api('api/tailnet')
+  } catch (err) { S.tn = { state: 'failed', label: 'Couldn’t check Tailscale', detail: err.message } }
+  if (S.tab === 'machine') renderSettings()
 }
 
 async function loadBackups() {
@@ -1668,22 +1677,7 @@ function renderBackups(pub) {
         : pub ? '<div class="detail" style="margin-top:6px">“This repo” is off: the repo is public, and job files would be readable by anyone.</div>' : ''}</div></div>`
   html += `<div class="pcard ${on ? '' : 'dim'}">`
   if (to === 'composio') {
-    const key = st?.composio_key
-    const c = st?.composio
-    const label = S.cz?.label || (c ? (c.connected ? 'Connected' : c.state === 'FAILED' || c.state === 'EXPIRED' ? 'Failed'
-      : c.connected_account_id ? (c.state ? `Not connected (${c.state.toLowerCase()})` : 'Not connected') : 'Not connected yet') : 'Checking…')
-    const tone = /^Connected/.test(label) ? 'good' : /^(Failed|Not connected \()/.test(label) ? 'stop' : /^Waiting/.test(label) ? 'warn' : ''
-    html += `<div class="top"><span class="dot ${tone}"></span><b>Google Drive through Composio</b><span class="num">${esc(label)}</span></div>
-      <div class="detail">Composio keeps the Google sign-in; the factory keeps only ids that aren’t secret, in config.json.</div>
-      <div class="detail" style="margin-top:6px">${key ? (key.set ? `Composio key ${esc(key.masked)} (${key.from === 'environment' ? `from $${esc(key.name)} in your environment` : 'saved on this machine'})` : `No Composio key yet (${esc(key.name)})`) : 'Checking the key…'}</div>
-      <div class="row"><input class="inp" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Composio API key" data-czkeyin aria-label="Composio API key">
-        <button class="btn" data-czkey>Save key</button></div>
-      <div class="row"><button class="btn ${c?.connected ? '' : 'primary'}" data-czconnect ${key && !key.set ? 'disabled' : ''}>${c?.connected ? 'Connect again' : 'Connect Google Drive'}</button>
-        <span class="detail">${S.cz?.label === 'Waiting' ? 'Finish signing in to Google in the new tab; this checks every few seconds.' : 'Opens Composio’s Google sign-in in a new tab.'}</span></div>
-      ${c?.error && key?.set && !S.cz ? `<div class="detail" style="color:var(--human);margin-top:6px">${esc(c.error)}</div>` : ''}
-      ${S.cz?.error ? `<div class="detail" style="color:var(--human);margin-top:6px">${esc(S.cz.error)}</div>` : ''}
-      <div class="srow"><div class="lbl">Folder<small>backups.composio.folder</small></div><div>
-        <input class="inp" ${optAttrs(['backups', 'composio', 'folder'])} placeholder="factory-backups" value="${esc(b.composio?.folder || '')}"></div></div>`
+    html += composioCard(st?.composio, on, b)
   } else if (to === 'rclone') {
     const r = b.rclone || b.drive || {}
     const remote = r.remote || 'gdrive'
@@ -1708,46 +1702,103 @@ function renderBackups(pub) {
   return html + '</div><p class="s-note">Save writes these choices to config.json. Keys and sign-ins stay on this machine.</p>'
 }
 
-// Connect Google Drive through Composio: open its Connect Link, then check
-// every 4 seconds, for up to 10 minutes, until the account is ACTIVE.
+// Google Drive through the Composio CLI on the board's machine. One card per
+// state, each with its next step: CLI missing, signed out, Drive not connected,
+// several Drive accounts (you pick), connected. No key field: the CLI keeps the
+// sign-ins, and nothing here turns backups on or removes an account.
+function composioCard(c, on, b) {
+  const w = S.cz
+  const state = w?.waiting ? 'waiting' : c ? c.state : 'checking'
+  const label = w?.waiting ? (w.kind === 'login' ? 'Waiting for the Composio sign-in' : 'Waiting for Google’s consent')
+    : !c ? 'Checking…' : c.message
+  const tone = state === 'drive_connected' ? 'good' : state === 'waiting' || state === 'unknown' || state === 'checking' ? 'warn'
+    : state === 'drive_choose' || state === 'drive_disconnected' ? 'warn' : 'stop'
+  const cmd = (x) => x ? `<div class="detail" style="margin-top:4px"><code>${esc(x)}</code></div>` : ''
+  const step = c?.next
+  let html = `<div class="top"><span class="dot ${tone}"></span><b>Google Drive through Composio</b><span class="num" data-czstate="${esc(state)}">${esc(label)}</span></div>
+    <div class="detail">Uses the Composio CLI on the machine this board runs on${c ? ` (${esc(c.host_label)})` : ''}. The CLI keeps the Composio and Google sign-ins; config.json keeps only which Drive account to use.</div>`
+  if (w?.waiting) {
+    html += `<div class="detail" style="margin-top:6px">${w.kind === 'login' ? 'Finish signing in to Composio in the new tab.' : 'Finish Google’s consent in the new tab.'} This checks every few seconds.</div>
+      ${w.url ? `<div class="detail">No new tab? <a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">Open it here</a>.</div>` : ''}`
+  } else if (!c || state === 'unknown') {
+    html += '<div class="detail" style="margin-top:6px">Checking the Composio CLI…</div>'
+  } else if (state === 'cli_missing') {
+    html += `<div class="detail" style="margin-top:6px">${esc(step.say)}:</div>${cmd(step.command)}
+      ${c.note ? `<div class="detail" style="margin-top:4px">${esc(c.note)}</div>` : ''}
+      <div class="row"><button class="btn" data-czcheck>Check again</button></div>`
+  } else if (state === 'signed_out') {
+    html += `<div class="row"><button class="btn primary" data-czlogin>Sign in to Composio</button>
+      <span class="detail">Opens Composio’s sign-in in a new tab. Or run <code>composio login</code> in a terminal on this machine.</span></div>`
+  } else if (state === 'drive_disconnected') {
+    html += `${c.note ? `<div class="detail" style="margin-top:6px">${esc(c.note)}</div>` : ''}
+      <div class="row"><button class="btn primary" data-czconnect>Connect Google Drive</button>
+      <span class="detail">Opens Google’s consent in a new tab${c.email ? `, for Composio account ${esc(c.email)}` : ''}.</span></div>`
+  } else if (state === 'drive_choose') {
+    html += `<div class="detail" style="margin-top:6px">${c.note ? esc(c.note) + ' ' : ''}Pick the Google Drive account job backups use. Nothing else changes.</div>
+      ${c.accounts.map((a) => `<div class="row"><button class="btn" data-czuse="${esc(a.id)}">Use this one</button>
+        <span class="detail"><code>${esc(a.id)}</code>${[a.alias, a.display_name, a.word_id].filter(Boolean).map((x) => ' · ' + esc(x)).join('')}</span></div>`).join('')}`
+  } else if (state === 'drive_connected') {
+    const a = c.accounts.find((x) => x.id === c.using) || { id: c.using }
+    html += `<div class="detail" style="margin-top:6px">Backups use Drive account <code>${esc(a.id)}</code>${[a.alias, a.display_name].filter(Boolean).map((x) => ' · ' + esc(x)).join('')}${c.email ? `, through Composio account ${esc(c.email)}` : ''}.</div>
+      ${on ? '' : '<div class="detail">Job backups stay off until you turn them on above.</div>'}`
+  } else {
+    html += `${c.error ? `<div class="detail" style="color:var(--human);margin-top:6px">${esc(c.error)}</div>` : ''}
+      ${step ? `<div class="detail" style="margin-top:4px">${esc(step.say)}</div>` : ''}
+      <div class="row"><button class="btn" data-czcheck>Check again</button></div>`
+  }
+  if (w?.error) html += `<div class="detail" style="color:var(--human);margin-top:6px">${esc(w.error)}</div>`
+  if (c?.legacy_key_saved) html += `<div class="detail" style="margin-top:6px">An old pasted Composio key is still saved on this machine. The factory doesn’t use it any more; to forget it, run <code>factory/bin/settings key remove COMPOSIO_API_KEY</code>.</div>`
+  return html + `<div class="srow"><div class="lbl">Folder<small>backups.composio.folder</small></div><div>
+      <input class="inp" ${optAttrs(['backups', 'composio', 'folder'])} placeholder="factory-backups" value="${esc(b.composio?.folder || '')}"></div></div>`
+}
+
+// Sign in to Composio, or connect Google Drive: open the CLI's link in a new
+// tab, then check every 4 seconds, for up to 10 minutes, until the state moves on.
 let czTimer = null
-async function composioConnect() {
+async function composioStart(kind) {
   const win = window.open('', '_blank') // opened now, so the browser doesn't block it
   try {
-    const res = await api('api/composio/connect', { project: S.project })
-    if (win) { win.opener = null; win.location = res.redirect_url } else window.open(res.redirect_url, '_blank', 'noopener')
-    // The board saved the Composio ids in config.json: take them into the page too.
-    S.data.version = res.version
-    for (const c of [S.data.config, S.draft]) {
-      c.backups = c.backups || {}
-      c.backups.composio = { ...(c.backups.composio || {}), ...res.composio }
-    }
-    S.cz = { label: 'Waiting', started: Date.now() }
-    sMsg('Finish signing in to Google in the new tab.')
+    const res = await api(kind === 'login' ? 'api/composio/login' : 'api/composio/connect', { project: S.project })
+    const url = kind === 'login' ? res.url : res.redirect_url
+    if (!url) { if (win) win.close(); S.cz = null; return loadBackups() } // already signed in
+    if (win) { win.opener = null; win.location = url } else window.open(url, '_blank', 'noopener')
+    S.cz = { waiting: true, kind, url, pending: res.pending || null, started: Date.now() }
+    sMsg(kind === 'login' ? 'Finish signing in to Composio in the new tab.' : 'Finish Google’s consent in the new tab.')
     renderSettings()
     clearTimeout(czTimer)
     czTimer = setTimeout(pollComposio, 4000)
   } catch (err) {
     if (win) win.close()
-    S.cz = { label: 'Failed', error: err.message }
+    S.cz = { error: err.message }
     sMsg(err.message, 'bad')
-    renderSettings()
+    loadBackups()
   }
 }
 async function pollComposio() {
-  if (!S.cz || S.cz.label !== 'Waiting') return
+  if (!S.cz?.waiting) return
   const project = S.project
+  const goal = S.cz.kind === 'login' ? (st) => st.state !== 'signed_out' : (st) => st.state !== 'drive_disconnected'
   try {
-    const st = await api(`api/composio/status?project=${encodeURIComponent(project)}`)
+    const q = S.cz.pending ? `&pending=${encodeURIComponent(S.cz.pending)}` : ''
+    const st = await api(`api/composio/status?project=${encodeURIComponent(project)}${q}`)
     if (project !== S.project) return
-    if (st.connected) { S.cz = { label: 'Connected' }; sMsg('Google Drive is connected.', 'good'); loadBackups() }
-    else if (st.label === 'Failed') S.cz = { label: 'Failed', error: st.error || `The sign-in ended as ${String(st.state || 'failed').toLowerCase()}.` }
-  } catch (err) { S.cz = { label: 'Failed', error: err.message } }
-  if (S.cz.label === 'Waiting' && Date.now() - S.cz.started > 10 * 60 * 1000) {
-    S.cz = { label: 'Failed', error: 'Still not connected after 10 minutes. The link has expired; press Connect Google Drive again.' }
+    if (goal(st)) {
+      S.cz = null
+      if (S.backups) S.backups.composio = st
+      if (st.version) S.data.version = st.version
+      sMsg(st.state === 'drive_connected' ? 'Google Drive is connected.' : st.message, st.state === 'error' ? 'bad' : 'good')
+      if (st.connected_account_id) for (const c of [S.data.config, S.draft]) {
+        c.backups = c.backups || {}
+        c.backups.composio = { ...(c.backups.composio || {}), connected_account_id: st.connected_account_id }
+      }
+      loadBackups()
+    }
+  } catch (err) { S.cz = { error: err.message } }
+  if (S.cz?.waiting && Date.now() - S.cz.started > 10 * 60 * 1000) {
+    S.cz = { error: 'Still waiting after 10 minutes, so the link has probably expired. Press the button again.' }
   }
   if (S.tab === 'project') renderSettings()
-  if (S.cz.label === 'Waiting') czTimer = setTimeout(pollComposio, 4000)
+  if (S.cz?.waiting) czTimer = setTimeout(pollComposio, 4000)
 }
 
 // ---- Output: how agents write their prose ----------------------------------
@@ -1782,17 +1833,42 @@ function renderMachineTab() {
     ['self', 'Self serve', 'This device serves its own board, on localhost only. Your phone and other devices can’t open it.'],
     ['connected', 'Connected serve', 'This device is the main host. Your phone and other devices reach its board over your private tailnet (the tailnet plugin).'],
   ]
-  let note = ''
-  if (m.serve === 'connected' && !m.tailnet) note = 'The tailnet plugin is off, so nothing can reach this board yet. Turn it on with factory/plugins/tailnet on, then restart the board.'
-  else if (m.serve === 'connected' && !m.listening) note = 'The tailnet plugin is on. Restart the board (factory/bin/board) so it starts listening for your phone.'
-  else if (m.serve === 'connected') note = 'Your phone can open this board now, for the Tailscale users you allowed (factory/plugins/tailnet status).'
-  else if (m.tailnet) note = 'The tailnet plugin is on, but phones are turned away while this machine is in self serve.'
   return `<p class="s-note">A setting of this machine, not of the project (~/.factory/board.json). It’s saved as soon as you pick it and works at once, without a restart.</p>
     <div class="pick-grid two">${modes.map(([k, label, text]) => `<button class="pick-card ${m.serve === k ? 'on' : ''}" data-serve="${k}" aria-pressed="${m.serve === k}">
       <b>${label}</b><span>${text}</span></button>`).join('')}</div>
-    <div class="srow" style="margin-top:12px"><div class="lbl">Tailnet plugin<small>factory/plugins/tailnet</small></div>
-      <div><span class="dot ${m.tailnet ? 'good' : ''}"></span> <span class="detail">${!m.plugin ? 'not in this install' : m.tailnet ? `on${m.listening ? ', the board is listening for it' : ', the board isn’t listening yet'}` : 'off'}</span></div></div>
-    ${note ? `<p class="s-note">${esc(note)}</p>` : ''}`
+    <p class="s-note">Connected serve is the mode you picked. Whether your phone can really reach the board shows below.</p>
+    ${m.plugin ? tailnetCard(S.tn) : '<p class="s-note">This install has no tailnet plugin. Update the factory to share the board on your tailnet.</p>'}`
+}
+
+// Sharing on your private tailnet: the real state, apart from the mode.
+function tailnetCard(n) {
+  if (!n) return '<div class="srow"><div class="lbl">Tailnet sharing</div><div class="detail">Checking Tailscale on this machine…</div></div>'
+  const tone = { reachable: 'good', off: '', route_only: 'warn', unreachable: 'warn', restart: 'warn',
+    not_installed: '', not_running: 'warn', signed_out: 'warn', funnel: 'stop', conflict: 'stop', failed: 'stop' }[n.state] ?? ''
+  const busy = S.tnBusy
+  const portBox = ['conflict', 'funnel', 'off'].includes(n.state) || (n.state === 'route_only' && !n.enabled)
+  let html = `<div class="srow" style="margin-top:12px"><div class="lbl">Tailnet sharing<small>${esc(n.host_label || '')}${n.via_windows ? ', Windows Tailscale app' : ''}</small></div>
+    <div><div><span class="dot ${tone}"></span> <b>${esc(n.label || '')}</b></div>
+      ${n.detail ? `<div class="detail">${esc(n.detail)}</div>` : ''}`
+  if (n.state === 'reachable' && n.url) {
+    html += `<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <code style="user-select:all">${esc(n.url)}</code>
+      <button class="btn" data-tncopy="${esc(n.url)}">Copy link</button></div>
+      <div class="detail">Opens for: ${esc((n.allow || []).join(', ') || 'nobody yet')}. Private to your tailnet, never public.</div>`
+  }
+  if (n.next) html += `<div class="detail" style="margin-top:6px"><b>Next:</b> ${esc(n.next)}</div>`
+  if (n.error) html += `<div class="detail" style="margin-top:6px;color:var(--human)">${esc(n.error)}</div>`
+  html += '<div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">'
+  if (n.can_enable) {
+    if (portBox) html += `<label class="detail">HTTPS port <input id="tn-port" type="number" min="1" max="65535" value="${esc(String(n.https_port || 8443))}" style="width:80px"></label>`
+    html += `<button class="btn primary" data-tn="enable" ${busy ? 'disabled' : ''}>${busy === 'enable' ? 'Enabling and checking the link…' : n.state === 'off' ? 'Enable sharing' : 'Enable and check'}</button>`
+  } else if (portBox && ['conflict', 'funnel'].includes(n.state)) {
+    html += `<label class="detail">HTTPS port <input id="tn-port" type="number" min="1" max="65535" value="${esc(String(n.https_port || 8443))}" style="width:80px"></label>
+      <button class="btn" data-tn="enable" ${busy ? 'disabled' : ''}>Use this port</button>`
+  }
+  if (n.can_disable || n.enabled) html += `<button class="btn" data-tn="disable" ${busy ? 'disabled' : ''}>${busy === 'disable' ? 'Removing Factory’s route…' : 'Disable sharing'}</button>`
+  html += `<button class="btn" data-tncheck ${busy ? 'disabled' : ''}>Check again</button></div>`
+  return html + `<div class="detail" style="margin-top:6px">Enable starts a private Tailscale Serve route for this board and checks the HTTPS link before it says Sharing on. Disable removes only Factory’s route. Neither touches Funnel, your tailnet’s access rules or your Tailscale sign-in.</div></div></div>`
 }
 
 // A form for any part of config.json: switches for true/false, number and text
@@ -1932,7 +2008,11 @@ $('settings').addEventListener('click', async (e) => {
   const t = e.target
   if (t.closest('[data-sclose]')) return closeSettings()
   const tab = t.closest('[data-stab]')
-  if (tab) { S.tab = tab.dataset.stab; $('s-body').scrollTop = 0; return renderSettings() }
+  if (tab) {
+    S.tab = tab.dataset.stab; $('s-body').scrollTop = 0
+    if (S.tab === 'machine' && !S.tnBusy) loadTailnet()
+    return renderSettings()
+  }
   const fb = t.closest('[data-fbdel]')
   if (fb) {
     const [i, j] = fb.dataset.fbdel.split(':').map(Number)
@@ -1982,10 +2062,32 @@ $('settings').addEventListener('click', async (e) => {
       loadProviders(true)
       return loadDetect()
     }
+    const tnb = t.closest('[data-tn]')
+    if (tnb) {
+      const action = tnb.dataset.tn
+      if (action === 'disable' && !confirm('Stop sharing this board on your tailnet? Only Factory’s own Tailscale Serve route is removed.')) return
+      const port = $('tn-port')?.value
+      S.tnBusy = action; renderSettings()
+      try {
+        S.tn = await api('api/tailnet', { action, ...(action === 'enable' && port ? { https_port: port } : {}) })
+        if (S.tn.ok) sMsg(S.tn.message || (action === 'enable' ? 'Sharing on' : 'Sharing off'), 'good')
+        else sMsg(S.tn.error || S.tn.label, 'bad')
+      } catch (err) { sMsg(err.message, 'bad') } finally { S.tnBusy = false }
+      try { S.machine = await api('api/machine') } catch {}
+      return renderSettings()
+    }
+    if (t.closest('[data-tncheck]')) { S.tn = null; renderSettings(); return loadTailnet() }
+    const cp = t.closest('[data-tncopy]')
+    if (cp) {
+      try { await navigator.clipboard.writeText(cp.dataset.tncopy); sMsg('Link copied', 'good') }
+      catch { sMsg('Select the link and copy it', 'warn') }
+      return
+    }
     const serve = t.closest('[data-serve]')
     if (serve) {
       S.machine = await api('api/machine', { serve: serve.dataset.serve })
       sMsg(`This machine is in ${S.machine.serve === 'self' ? 'self' : 'connected'} serve now.`, 'good')
+      loadTailnet()
       return renderSettings()
     }
     if (t.closest('[data-privacyapply]')) {
@@ -1995,15 +2097,20 @@ $('settings').addEventListener('click', async (e) => {
       sMsg(did.length ? `${did.join(' · ')}. Nothing committed: check git status, then commit .gitignore.` : 'Nothing to change: git already matches.', 'good')
       return renderSettings()
     }
-    if (t.closest('[data-czkey]')) {
-      const input = document.querySelector('[data-czkeyin]')
-      if (!input.value.trim()) return sMsg('Paste the Composio key first', 'bad')
-      await api('api/providers/key', { project: S.project, provider: 'composio', key: input.value })
-      input.value = ''
-      sMsg('Saved the Composio key on this machine (~/.factory/secrets.json)', 'good')
-      return loadBackups()
+    if (t.closest('[data-czlogin]')) return composioStart('login')
+    if (t.closest('[data-czconnect]')) return composioStart('connect')
+    if (t.closest('[data-czcheck]')) { S.cz = null; return loadBackups() }
+    if (name('data-czuse')) {
+      const res = await api('api/composio/use', { project: S.project, id: name('data-czuse') })
+      S.data.version = res.version
+      for (const c of [S.data.config, S.draft]) {
+        c.backups = c.backups || {}
+        c.backups.composio = { ...(c.backups.composio || {}), connected_account_id: name('data-czuse') }
+      }
+      if (S.backups) S.backups.composio = res.status
+      sMsg('Job backups will use that Google Drive account.', 'good')
+      return renderSettings()
     }
-    if (t.closest('[data-czconnect]')) return composioConnect()
     if (name('data-driveconnect')) {
       const state = await api('api/drive/login', { remote: name('data-driveconnect') })
       S.logins[state.provider] = state

@@ -28,7 +28,8 @@ config.json, its role models and its providers. Nothing reached over the tailnet
 or another address can open it. Each project still has its own board: `factory/bin/board --here`, or
 `cd factory && python3 -m http.server` as before.
 
-Phone access: with the tailnet plugin on (`factory/plugins/tailnet on`), the
+Phone access: with the tailnet plugin on (Settings, Machine, Enable sharing, or
+`factory/plugins/tailnet on`), the
 main board also serves your phone over your private Tailscale network, on
 127.0.0.1:8701 behind Tailscale Serve, for the Tailscale users you allow.
 That needs this machine in Connected serve (Settings, Machine, or
@@ -249,6 +250,37 @@ class Board:
         self.last_scan = 0.0
         self.scan_lock = threading.Lock()
         self.tailnet_listening = False  # set when the phone listener starts
+        self.tailnet_server = None
+        self.tailnet_allowed = True  # False with --here or --no-tailnet
+        self.tailnet_lock = threading.Lock()
+        self.probes = set()  # nonces the phone listener answers while Enable checks the link
+
+    def start_tailnet(self, plugin, cfg):
+        """Listen where Tailscale Serve sends phone traffic, now, without a restart.
+        Only on 127.0.0.1: Tailscale is the only way in from outside. (ok, why)."""
+        with self.tailnet_lock:
+            if self.tailnet_server is not None:
+                if self.tailnet_server.server_address[1] == int(cfg["port"]):
+                    return True, ""
+                self.tailnet_server.shutdown()
+                self.tailnet_server.server_close()
+                self.tailnet_server, self.tailnet_listening = None, False
+            if not self.tailnet_allowed:
+                return False, "this board was started with --here or --no-tailnet, so it can't share itself"
+            try:
+                server = ThreadingHTTPServer(("127.0.0.1", int(cfg["port"])), make_handler(self, tailnet=plugin))
+            except OSError as e:
+                return False, f"can't listen on 127.0.0.1:{cfg['port']}: {e.strerror} (is another board running?)"
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.tailnet_server, self.tailnet_listening = server, True
+            return True, ""
+
+    def stop_tailnet(self):
+        with self.tailnet_lock:
+            server, self.tailnet_server, self.tailnet_listening = self.tailnet_server, None, False
+        if server is not None:
+            server.shutdown()
+            server.server_close()
 
     def projects(self):
         if self.only:
@@ -307,6 +339,26 @@ def make_handler(board, tailnet=None):
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             super().end_headers()
+
+        def answer_probe(self):
+            """Enable checks the HTTPS link by asking for a one-time nonce here,
+            through Tailscale Serve. Only the nonce comes back; nothing else."""
+            path = urlsplit(self.path).path
+            if tailnet is None or not path.startswith(getattr(tailnet, "PROBE_PREFIX", "\0")):
+                return False
+            nonce = path[len(tailnet.PROBE_PREFIX):]
+            if nonce in board.probes or nonce == "ping":
+                body = (f"factory-probe {nonce}" if nonce != "ping" else "factory-probe ").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+            else:
+                body = b"not found"
+                self.send_response(404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return True
 
         def allowed(self):
             if tailnet is None:
@@ -410,19 +462,19 @@ def make_handler(board, tailnet=None):
             return {**settings.machine(), "listening": board.tailnet_listening,
                     "plugin": TAILNET_PLUGIN.is_file()}
 
+        def tailnet_info(self):
+            plugin = load_tailnet()
+            if plugin is None or not hasattr(plugin, "detect"):
+                raise settings.SettingsError("this install has no tailnet plugin; update the factory")
+            return plugin, plugin.detect(listening=board.tailnet_listening)
+
         def backups_info(self, project, config, live):
             """backups_status, plus what every target's form needs whichever one
-            is picked now: the Composio key (masked) and Drive link, rclone's
-            remotes, and whether a repo branch is allowed (private repos only)."""
+            is picked now: the Composio CLI's state, rclone's remotes, and whether
+            a repo branch is allowed (private repos only)."""
             info = settings.backups_status(project, config, live)
             if info.get("composio") is None:
-                cz = composio()
-                c = cz.settings_of(config)
-                info["composio"] = cz.status(config) if live else {
-                    "key": bool(cz.api_key()), "key_env": cz.KEY_ENV, "user_id": c["user_id"],
-                    "connected_account_id": c.get("connected_account_id") or None, "folder": c["folder"],
-                    "state": None, "connected": None, "error": None}
-            info["composio_key"] = settings.key_state(info["composio"]["key_env"])
+                info["composio"] = composio().status(config, live=live)
             info["rclone_remotes"] = settings.rclone_remotes()
             info["repo_allowed"] = not settings.visibility(project, config, live)[0]
             return info
@@ -430,6 +482,8 @@ def make_handler(board, tailnet=None):
         def settings_get(self, path, query):
             if path == "/api/machine":
                 return self.send_json_status(200, self.machine_info())
+            if path == "/api/tailnet":
+                return self.send_json_status(200, self.tailnet_info()[1])
             project = self.project_path(query.get("project", ""))
             if path == "/api/settings":
                 config, version = settings.read_config(project)
@@ -453,11 +507,7 @@ def make_handler(board, tailnet=None):
                 config, _ = settings.read_config(project)
                 return self.send_json_status(200, self.backups_info(project, config, live=query.get("live", "1") != "0"))
             if path == "/api/composio/status":
-                config, _ = settings.read_config(project)
-                st = composio().status(config)
-                st["label"] = ("Connected" if st["connected"] else
-                               "Failed" if st["state"] in {"FAILED", "EXPIRED"} or st["error"] else "Waiting")
-                return self.send_json_status(200, st)
+                return self.send_json_status(200, self.composio_status(project, query.get("pending")))
             if path == "/api/providers":
                 config, _ = settings.read_config(project)
                 live = query.get("live", "1") != "0"
@@ -509,6 +559,20 @@ def make_handler(board, tailnet=None):
             if path == "/api/machine":
                 settings.set_machine(str(data.get("serve", "")))
                 return self.send_json_status(200, self.machine_info())
+            if path == "/api/tailnet":
+                plugin, _ = self.tailnet_info()
+                action = data.get("action")
+                if action == "enable":
+                    res = plugin.enable(lambda cfg: board.start_tailnet(plugin, cfg), board.probes,
+                                        https_port=data.get("https_port"))
+                    if not res.get("ok") and not plugin.load()["enabled"]:
+                        board.stop_tailnet()
+                elif action == "disable":
+                    res = plugin.disable(board.stop_tailnet)
+                else:
+                    raise settings.SettingsError("action is enable or disable")
+                res["listening"] = board.tailnet_listening
+                return self.send_json_status(200, res)
             if path == "/api/drive/login":
                 login = settings.start_drive_login(str(data.get("remote", "")))
                 time.sleep(0.4)
@@ -531,15 +595,11 @@ def make_handler(board, tailnet=None):
                 return self.send_json_status(200, res)
             if path == "/api/composio/connect":
                 return self.composio_connect(project)
-            if path in {"/api/providers/key", "/api/providers/key/remove"} and data.get("provider") == "composio":
-                config, _ = settings.read_config(project)
-                if "composio" not in (config.get("providers") or {}):
-                    # Composio isn't a model provider: its key is for job backups.
-                    conf = {"api_key_env": composio().KEY_ENV}
-                else:
-                    _config, conf = self.provider_conf(project, "composio")
-            else:
-                _config, conf = self.provider_conf(project, data.get("provider", ""))
+            if path == "/api/composio/login":
+                return self.composio_login(project)
+            if path == "/api/composio/use":
+                return self.composio_use(project, str(data.get("id", "")))
+            _config, conf = self.provider_conf(project, data.get("provider", ""))
             if path == "/api/providers/key":
                 env = conf.get("api_key_env")
                 if not env:
@@ -571,20 +631,62 @@ def make_handler(board, tailnet=None):
             return {"configured": True, "provider": name, "models": cat["models"], "count": len(cat["models"]),
                     "fetched_at": cat.get("fetched_at"), "cached": cat.get("cached"), "error": cat.get("error")}
 
-        def composio_connect(self, project):
-            """Start Composio's Connect Link for Google Drive and keep the ids
-            (none of them secret) in config.json backups.composio."""
+        # Google Drive for job backups, through the Composio CLI on this machine.
+        # No key passes through the board: the CLI keeps the sign-ins. These
+        # handlers never remove, log out or replace an account, and never turn
+        # backups on; the only thing they write is the chosen account's id.
+        def composio_status(self, project, pending=None):
             cz = composio()
-            config, version = settings.read_config(project)
+            config, _ = settings.read_config(project)
+            st = cz.status(config)
+            saved = st["connected_account_id"]
+            # Google's consent just finished for the account this board started:
+            # keep that one (it's the one you picked), unless you'd already chosen.
+            if pending and not saved and any(a["id"] == pending for a in st["accounts"]):
+                version, _warnings = cz.save_account(project, pending, settings)
+                st = cz.status(settings.read_config(project)[0])
+                st["version"] = version
+            st["label"] = {"drive_connected": "Connected", "error": "Failed"}.get(st["state"], st["message"])
+            return st
+
+        def composio_refuse(self, st, wanted):
+            return self.send_json_status(409, {"error": f"{st['message']}: " + (
+                st["next"]["say"] if st.get("next") else "nothing to do"), "status": st, "wanted": wanted})
+
+        def composio_connect(self, project):
+            """Start Google's consent through `composio link`, only when no Drive
+            account is connected: an existing one is reused, never replaced."""
+            cz = composio()
+            st = cz.status(settings.read_config(project)[0])
+            if st["state"] != "drive_disconnected":
+                return self.composio_refuse(st, "drive_disconnected")
             try:
-                link = cz.start_link(cz.settings_of(config))
+                link = cz.start_link()
+            except cz.AlreadyConnected as e:
+                return self.send_json_status(409, {"error": str(e), "status": self.composio_status(project)})
             except cz.ComposioError as e:
                 return self.send_json_status(400, {"error": f"Composio: {e}"})
-            comp = config.setdefault("backups", {}).setdefault("composio", {})
-            comp.update({k: link[k] for k in ("user_id", "auth_config_id", "connected_account_id") if link.get(k)})
-            version, warnings = settings.write_config(project, config, version)
-            return self.send_json_status(200, {"redirect_url": link["redirect_url"], "version": version,
-                                               "composio": comp, "warnings": warnings})
+            return self.send_json_status(200, {"redirect_url": link["redirect_url"],
+                                               "pending": link.get("connected_account_id")})
+
+        def composio_login(self, project):
+            cz = composio()
+            st = cz.status(settings.read_config(project)[0])
+            if st["state"] != "signed_out":
+                return self.composio_refuse(st, "signed_out")
+            try:
+                return self.send_json_status(200, cz.start_login())
+            except cz.ComposioError as e:
+                return self.send_json_status(400, {"error": f"Composio: {e}", "command": "composio login"})
+
+        def composio_use(self, project, account_id):
+            cz = composio()
+            try:
+                version, warnings = cz.choose(project, account_id, settings)
+            except cz.ComposioError as e:
+                return self.send_json_status(400, {"error": f"Composio: {e}"})
+            return self.send_json_status(200, {"version": version, "warnings": warnings,
+                                               "status": self.composio_status(project)})
 
         def oauth_callback(self, path, query):
             state = path.rsplit("/", 1)[-1]
@@ -663,7 +765,7 @@ def make_handler(board, tailnet=None):
             self.send_error(405)
 
         def do_GET(self):
-            if not self.allowed():
+            if self.answer_probe() or not self.allowed():
                 return
             path = urlsplit(self.path).path
             if path.startswith(("/api/", "/oauth/")):
@@ -816,6 +918,7 @@ def start_tailnet(board, args):
     """With the tailnet plugin on, also listen where Tailscale Serve sends phone
     traffic. Only on 127.0.0.1: Tailscale is the only way in from outside."""
     if args.get("--here") or args.get("--no-tailnet"):
+        board.tailnet_allowed = False
         return
     plugin = load_tailnet()
     if plugin is None:
@@ -823,14 +926,10 @@ def start_tailnet(board, args):
     cfg = plugin.load()
     if not cfg["enabled"]:
         return
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(cfg["port"])), make_handler(board, tailnet=plugin))
-    except OSError as e:
-        print(f"phone view: can't listen on 127.0.0.1:{cfg['port']}: {e.strerror} "
-              "(is another board running?)", file=sys.stderr)
+    ok, why = board.start_tailnet(plugin, cfg)
+    if not ok:
+        print(f"phone view: {why}", file=sys.stderr)
         return
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    board.tailnet_listening = True
     allow = ", ".join(cfg["allow"]) or "nobody yet"
     print(f"phone view on your tailnet (factory/plugins/tailnet status for the address); allowed: {allow}")
 
