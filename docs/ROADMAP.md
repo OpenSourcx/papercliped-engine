@@ -63,6 +63,77 @@ Three rules apply to every gate:
 G1 and G2 are both currently unopened: `A03` has never executed a real model, and `A04` was explicitly not
 tested in the 2026-11-30 nested run.
 
+## Release checklist
+
+A gate-level summary of the milestones between today and the final product, which is G5: a declared
+supported scope that passes [release acceptance](validation/RELEASE-ACCEPTANCE.md) on real supported
+infrastructure, per the [manifesto](../MANIFESTO.md). The phase lists below remain the full working plan;
+each milestone names only the unchecked phase items it needs. There are no dates here. A gate opens on
+verification only, and this list orders the work by dependency. Nothing below is ticked: a box is ticked when
+its evidence exists, in the environment named.
+
+### G0: repository cleanup and governance (continuous)
+
+- [ ] **Do:** keep the docs index, repository map and decision records in step with the tree.
+  **Depends on:** nothing. **Evidence:** `node scripts/docs-links.mjs` reports 0 problems; no acceptance row.
+
+### G1: Model Orc
+
+- [ ] **Do:** run a real authorized model through the routing path and record it; show a disallowed model or
+  provider, and an unavailable provider, failing closed.
+  **Depends on:** [M11](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (what counts as an authorized model). The code exists; verification has not happened.
+  **Evidence:** `A03` at `nested` or `real-host` (currently BLOCKED).
+
+### G2: ACP container setup and lifecycle
+
+- [ ] **Do:** provision, ready, execute, cancel and clean up a real agent container on the direct and ACP
+  lanes, with interrupted runs reconciled.
+  **Depends on:** [M12](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (sandbox network). Independent of G1. The code exists; verification has not happened.
+  `A04` uses a stand-in harness, so the Phase 2 container-session engine item is listed under G3, which needs
+  it, not here.
+  **Evidence:** `A04` at `nested` or `real-host` (currently NOT RUN).
+
+### G3: integrated remote agent acceptance
+
+- [ ] **Do:** run the full lab on a disposable host with authorized test identities: remote prompting,
+  tenant isolation, policy and revocation, audit correlation. Includes running the broker against a real host
+  (Phase 1) and the container-session engine items (Phase 2).
+  **Depends on:** G1 and G2 verified. **Evidence:** `A05`, `A06`, `A07`, `A11`.
+
+### G4: supported infrastructure and Pin
+
+- [ ] **Do:** verify the declared host operations, Pin's mode gate and approvals, and scheduled team
+  delivery. Includes the Pin system skills (Phase 3) and the IAC backend and its users and permissions sync
+  (Phase 4).
+  **Depends on:** G3; [M16](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (Agent Mode high-impact action inventory).
+  **Evidence:** `A08`, `A09`, `A10`.
+
+### G5: release qualification (the final product)
+
+- [ ] **Do:** close the remaining mandatory rows: organizations and resource groups, failure and recovery at
+  full scope, upstream migration, and release integrity. Includes the installer clean-host tests and first
+  release, the marketplace signing key (Phase 4), and the installer ISO and vault root key (Phase 5).
+  **Depends on:** G4; [M4](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (`A13` migration scope); [M2](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) and [M3](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required) (release integrity).
+  **Evidence:** `A01`, `A02`, `A12`, `A13`, `A14`, `A15`, all at a qualifying environment class.
+
+### Not yet assigned to a gate
+
+These unchecked phase items appear under no milestone above. Whether each one gates G5 or moves to v2 is a
+maintainer decision; until it is recorded, none of them is claimed to be in or out of the release.
+
+- Phase 2: host service vault, managed engine accounts and `/engine/api` proxy; resource groups in the
+  company model; company memory options.
+- Papercliped, native: session limits by organization and host tools for Full control sessions; remote access
+  setup for web apps; this device's MCP endpoint as an agent tool source.
+- Phase 3: natural language to automation rules; creating companies on request; update awareness for Proxmox
+  packages and the engine version.
+- Phase 4: the remaining Paperclip pages; Store ISO and template removal and plugin updates; disk management;
+  certificates, disks and ZFS, HA and replication.
+
+### After G5: v2 goals
+
+- [ ] **Do:** the deferred items under "v2 goals" below. **Depends on:** G5. **Evidence:** no acceptance row.
+
 ## Phase 1: the host core (in progress)
 
 - [x] Proxmox API client
