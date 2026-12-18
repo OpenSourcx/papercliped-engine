@@ -248,8 +248,12 @@ Each job works in its own git worktree at `.worktrees/<job-id>` (gitignored).
 Exclude `.worktrees/` in tools that do not respect .gitignore. Claude Code
 2.1.257 or later is required; the configured roles use Claude models.
 
-The factory is vendored from KpnWorld/software-factory at a90b1a5, derived
-from zazencodes/software-factory-claude-code-v2, under GPLv3 (factory/LICENSE).
+The factory was originally vendored from KpnWorld/software-factory at a90b1a5.
+The current upstream version is tracked in `factory/.source.json`. Use
+`factory/bin/update --check` to preview an update and
+`factory/bin/agent doctor` to check model-provider availability.
+The factory is derived from zazencodes/software-factory-claude-code-v2
+and is distributed under GPLv3 (factory/LICENSE).
 Its development tooling is distributed under that license. Ponytail retains
 its own MIT license. Project-specific check, review and merge-policy adaptations
 were made on 2026-12-17.

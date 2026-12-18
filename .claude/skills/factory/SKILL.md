@@ -18,7 +18,12 @@ tell the user; never work around it.
 /factory run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
 /factory run <n>      run one issue now
 /factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
+/factory update       update the factory itself from the fork (use the factory-maintain skill)
+/factory doctor       check the install, models, labels and checks (factory-maintain skill)
 ```
+
+The same commands work in Codex as `$factory …`; `.agents/skills/factory/`
+says what differs there.
 
 ## The pipeline
 

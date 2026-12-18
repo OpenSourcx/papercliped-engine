@@ -1,0 +1,31 @@
+# Files the factory installs into a project, and how `factory/bin/update` treats
+# them. One path per line, then an optional mode:
+#   (none)   merge: take the fork's changes, keep the project's own edits
+#   config   config.json: add new keys, keep the project's values
+#   seed     copy once at install, never update (the project owns it)
+.claude/skills/factory/SKILL.md
+.claude/skills/factory-maintain/SKILL.md
+.claude/skills/factory-install/SKILL.md
+.claude/skills/ponytail/SKILL.md
+.claude/skills/ponytail/LICENSE
+.claude/skills/ponytail/SOURCE.md
+.agents/skills/factory/SKILL.md
+.agents/skills/factory-maintain/SKILL.md
+.agents/skills/factory-install/SKILL.md
+.claude/agents/intake.md
+.claude/agents/spec-writer.md
+.claude/agents/builder.md
+.claude/agents/reviewer-code.md
+.claude/agents/reviewer-security.md
+.claude/agents/reviewer-ux.md
+.claude/agents/reviewer-ui.md
+.claude/agents/approver.md
+factory/MANIFEST
+factory/config.json config
+factory/checks.sh seed
+factory/bin/job
+factory/bin/gate
+factory/bin/route
+factory/bin/agent
+factory/bin/update
+factory/dashboard.html

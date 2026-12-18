@@ -10,8 +10,17 @@ Usage:
                                  run <role> on its external model chain. Prints one line,
                                  like a subagent's reply. Exit 3 with `fallback claude
                                  <alias>` when the chain reaches a Claude entry.
+  agent wait <job> [--timeout S] report runs started with --detach as they finish
   agent models                   each role and its model chain, from config.json
   agent doctor                   check every provider the config uses
+
+Options for plan and run:
+  --host codex   the orchestrator isn't Claude Code (e.g. Codex). A `claude:` model
+                 then runs through the Claude Code CLI (`claude -p --agent <role>`)
+                 instead of a subagent, so plan never answers `claude`.
+                 FACTORY_HOST=codex in the environment does the same.
+  --detach       (run only) start in the background and return at once; the run's
+                 output goes to <job folder>/runs/. Collect it with `agent wait`.
 
 <role> is intake, spec-writer, builder, approver or reviewer-<lens>.
 <job> is a job id (004-dark-mode) or an issue number (12).
@@ -662,6 +671,130 @@ def checks_fail_tail(job):
     return "\n".join((res.stdout + res.stderr).rstrip().splitlines()[-40:])
 
 
+# ---- Claude Code as a CLI (when the orchestrator isn't Claude Code) ---------
+
+
+HOST = os.environ.get("FACTORY_HOST", "claude")
+
+
+def claude_prompt(role, job, rnd, port, note):
+    """The same prompt the factory skill gives a Claude subagent."""
+    if role == "builder":
+        extra = f"Build round {rnd}." + (f" Port: {port}." if port else "")
+    elif role.startswith("reviewer-"):
+        extra = f"Review round {rnd}." + (f" Port: {port}." if port else "")
+    elif role == "approver":
+        extra = f"PR: #{job.get('pr')}. Final round: {rnd}."
+    else:
+        extra = ""
+    return header_line(job, extra) + (f"\n\n{note}" if note else "")
+
+
+def run_claude_cli(role, job, rnd, port, note, model, fresh=True):
+    """Run the role's own Claude agent (.claude/agents/<role>.md) headless. The agent
+    writes its file in the job folder and, as the builder, pushes and opens the PR,
+    exactly as the subagent would."""
+    conf = CONFIG.get("providers", {}).get("claude", {})
+    binary = conf.get("bin", "claude")
+    if not shutil.which(binary):
+        raise Unavailable(f"`{binary}` (Claude Code) isn't installed or on PATH")
+    if not (AGENTS / f"{role}.md").exists():
+        raise Failed(f"no agent file .claude/agents/{role}.md")
+    session_file = job_dir(job) / "runs" / f"claude-session-{role}"
+    cmd = [binary, "-p", "--agent", role, "--model", model, "--output-format", "json"]
+    cmd += conf.get("args") or ["--permission-mode", "acceptEdits",
+                                "--allowedTools", "Read,Grep,Glob,Bash,Edit,Write"]
+    if role == "builder" and session_file.exists():
+        cmd += ["--resume", session_file.read_text().strip()]  # like SendMessage to builder-<id>
+    dest = job_dir(job) / output_name(role, rnd)
+    before = dest.stat().st_mtime if dest.exists() else 0
+    try:
+        res = subprocess.run(cmd + [claude_prompt(role, job, rnd, port, note)], cwd=REPO,
+                             capture_output=True, text=True,
+                             timeout=conf.get("timeout_s", 3600 if role == "builder" else 1200))
+    except subprocess.TimeoutExpired:
+        raise Failed("claude timed out")
+    try:
+        data = json.loads(res.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        data = {}
+    if res.returncode != 0 or data.get("is_error"):
+        raise Failed(f"claude exited {res.returncode}: {(data.get('result') or res.stderr or res.stdout).strip()[-400:]}")
+    if data.get("session_id"):
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        session_file.write_text(data["session_id"])
+    if not dest.exists() or (fresh and dest.stat().st_mtime <= before):
+        raise Failed(f"the {role} agent finished without writing {dest.relative_to(job_dir(job))}")
+    out = dest.read_text()
+    if not valid(role, out):
+        raise Failed(f"{dest.name}'s first line doesn't match {first_line_rule(role)}")
+    u = data.get("usage") or {}
+    cost = data.get("total_cost_usd")
+    return out, {"input": int(u.get("input_tokens") or 0), "output": int(u.get("output_tokens") or 0),
+                 "cached": int(u.get("cache_read_input_tokens") or 0),
+                 "cost": float(cost or 0), "priced": cost is not None}
+
+
+# ---- Background runs (for orchestrators without background agents) --------
+
+
+def runs_dir(job):
+    d = job_dir(job) / "runs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def detach(job, role, rnd, argv):
+    label = role + (f"-r{rnd}" if rnd else "")
+    d = runs_dir(job)
+    for old in d.glob(f"{label}.*"):
+        if old.suffix in {".log", ".rc", ".seen", ".pid"}:
+            old.unlink()
+    log, rc = d / f"{label}.log", d / f"{label}.rc"
+    child = [sys.executable, str(Path(__file__).resolve())] + argv
+    shell = 'cd "$1" && shift && "$@" > "$LOG" 2>&1; echo $? > "$RC"'
+    p = subprocess.Popen(["bash", "-c", shell, "_", str(REPO)] + child, start_new_session=True,
+                         env={**os.environ, "LOG": str(log), "RC": str(rc), "FACTORY_HOST": HOST},
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (d / f"{label}.pid").write_text(str(p.pid))
+    print(f"started {label} for {job['id']} (log: {log.relative_to(REPO)}); collect with `factory/bin/agent wait {job['id']}`")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def cmd_wait(job_arg, timeout):
+    job = load_job(job_arg)
+    d = runs_dir(job)
+    deadline = time.monotonic() + timeout
+    while True:
+        done = sorted(d.glob("*.rc"))
+        if done:
+            for rc in done:
+                label = rc.stem
+                log = d / f"{label}.log"
+                lines = [l for l in (log.read_text().splitlines() if log.exists() else []) if l.strip()]
+                code = rc.read_text().strip()
+                print(f"{label} exit {code}: {lines[-1] if lines else '(no output)'}")
+                rc.rename(rc.with_suffix(".seen"))
+            return
+        running = [p.stem for p in d.glob("*.pid") if not (d / f"{p.stem}.seen").exists()
+                   and alive(int(p.read_text() or 0))]
+        if not running:
+            lost = [p.stem for p in d.glob("*.pid") if not (d / f"{p.stem}.seen").exists()]
+            print(f"nothing running for {job['id']}" + (f" (ended without a result: {', '.join(lost)})" if lost else ""))
+            return
+        if time.monotonic() >= deadline:
+            print(f"still running for {job['id']}: {', '.join(running)}")
+            return
+        time.sleep(5)
+
+
 # ---- Commands --------------------------------------------------------------
 
 
@@ -675,7 +808,10 @@ def cmd_plan(role, job_arg):
                   f"(config.json budget.per_job_usd)")
             sys.exit(2)
     provider, model = parse_ref(job_chain(job, role)[0])
-    print(f"claude {model}" if provider == "claude" else f"external {provider}:{model}")
+    if provider == "claude" and HOST == "claude":
+        print(f"claude {model}")
+    else:
+        print(f"external {provider}:{model}")
 
 
 def cmd_run(role, job_arg, rnd, port, note):
@@ -684,7 +820,7 @@ def cmd_run(role, job_arg, rnd, port, note):
     errors = []
     for ref in job_chain(job, role):
         provider, model = parse_ref(ref)
-        if provider == "claude":
+        if provider == "claude" and HOST == "claude":
             for e in errors:
                 print(f"agent: {e}", file=sys.stderr)
             print(f"fallback claude {model}")
@@ -693,7 +829,10 @@ def cmd_run(role, job_arg, rnd, port, note):
         attempt_note = note
         try:
             for attempt in range(2 if role == "builder" else 1):
-                out, usage = run_entry(role, job, rnd, port, attempt_note, provider, model)
+                if provider == "claude":
+                    out, usage = run_claude_cli(role, job, rnd, port, attempt_note, model, fresh=attempt == 0)
+                else:
+                    out, usage = run_entry(role, job, rnd, port, attempt_note, provider, model)
                 log_usage(job, {"role": role, "round": rnd, "provider": provider, "model": model,
                                 "input": usage["input"], "output": usage["output"], "cached": usage["cached"],
                                 "cost_usd": round(float(usage["cost"] or 0), 6), "priced": usage["priced"],
@@ -707,11 +846,12 @@ def cmd_run(role, job_arg, rnd, port, note):
                     attempt_note = ((note + "\n\n") if note else "") + (
                         "factory/checks.sh fails in your worktree. The gate will reject this build. "
                         f"Fix it, or reply with STATUS: BLOCKED if you can't.\n\n```\n{tail}\n```")
-            dest = job_dir(job) / output_name(role, rnd)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(out)
-            if role == "builder" and out.startswith("STATUS: READY"):
-                finish_build(job, out)
+            if provider != "claude":  # a Claude agent writes its file and opens the PR itself
+                dest = job_dir(job) / output_name(role, rnd)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(out)
+                if role == "builder" and out.startswith("STATUS: READY"):
+                    finish_build(job, out)
             print(f"{out.splitlines()[0]} ({provider}:{model})")
             return
         except (Unavailable, Failed) as e:
@@ -756,7 +896,7 @@ def cmd_doctor():
     for name in providers:
         if name == "claude":
             ok = shutil.which("claude") is not None
-            print(f"{'ok ' if ok else 'BAD'}  claude: runs as Claude Code subagents"
+            print(f"{'ok ' if ok else 'BAD'}  claude: Claude Code subagents ({'claude -p, since the host is ' + HOST if HOST != 'claude' else 'or claude -p with --host codex'})"
                   + ("" if ok else " (`claude` isn't on PATH)"))
             bad += not ok
             continue
@@ -787,9 +927,20 @@ def cmd_doctor():
 
 
 def main(argv):
+    global HOST
     if not argv or argv[0] in {"-h", "--help"}:
         print(__doc__.strip())
         return
+    argv = list(argv)
+    if "--host" in argv:
+        i = argv.index("--host")
+        if i + 1 >= len(argv):
+            die("--host needs a value")
+        HOST = argv[i + 1]
+        del argv[i:i + 2]
+    detached = "--detach" in argv
+    if detached:
+        argv.remove("--detach")
     cmd, args = argv[0], argv[1:]
     if cmd == "plan" and len(args) == 2:
         cmd_plan(*args)
@@ -801,8 +952,19 @@ def main(argv):
             if flag not in opts or not rest:
                 die(f"bad option {flag}")
             opts[flag] = rest.pop(0)
+        if detached:
+            job = load_job(job_arg)
+            detach(job, role, int(opts["--round"]) if opts["--round"] else None, argv)
+            return
         cmd_run(role, job_arg, int(opts["--round"]) if opts["--round"] else None,
                 opts["--port"], opts["--note"])
+    elif cmd == "wait" and args:
+        timeout = 600
+        if len(args) == 3 and args[1] == "--timeout":
+            timeout = int(args[2])
+        elif len(args) != 1:
+            die("usage: agent wait <job> [--timeout S]")
+        cmd_wait(args[0], timeout)
     elif cmd == "models" and not args:
         cmd_models()
     elif cmd == "doctor" and not args:
