@@ -25,6 +25,27 @@ def die(msg):
     sys.exit(1)
 
 
+def fit_to_job(intake, roles, reviewers):
+    """config.json adaptive.by_risk and adaptive.by_size: per-role model overrides
+    for this job's risk and intake's size estimate (size wins). Keys are a fixed
+    role (spec-writer, builder, approver) or reviewer-<lens> for a routed lens."""
+    conf = CONFIG.get("adaptive") or {}
+    if conf.get("enabled", True) is False:
+        return []
+    notes = []
+    for kind, key in (("by_risk", intake.get("risk")), ("by_size", intake.get("size"))):
+        for role, value in ((conf.get(kind) or {}).get(key) or {}).items():
+            if role in roles:
+                roles[role] = value
+            elif role.startswith("reviewer-") and role.removeprefix("reviewer-") in reviewers:
+                reviewers[role.removeprefix("reviewer-")] = value
+            else:
+                continue
+            notes.append(f"{role}: {value if isinstance(value, str) else ' → '.join(value)} "
+                         f"({kind.removeprefix('by_')} {key})")
+    return notes
+
+
 def main(argv):
     if len(argv) != 1:
         die("usage: route <job-id>")
@@ -44,11 +65,14 @@ def main(argv):
             die(f"surface {surface!r} isn't in config.json surface_reviewers ({', '.join(CONFIG['surface_reviewers'])})")
         reviewers.update(extra)
     roles = {r: CONFIG["roles"][r] for r in ("spec-writer", "builder", "approver")}
-    agents = {"reviewers": reviewers, "roles": roles}
+    notes = fit_to_job(intake, roles, reviewers)
+    agents = {"reviewers": reviewers, "roles": roles, "notes": notes}
     res = subprocess.run([job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True)
     if res.returncode != 0:
         die(res.stderr.strip())
     show = lambda v: v if isinstance(v, str) else " → ".join(v)
+    if notes:
+        print(f"{job_id}: fitted to the job: " + "; ".join(notes))
     print(f"{job_id}: reviewers " + ", ".join(f"{k} {show(v)}" for k, v in reviewers.items())
           + "; " + ", ".join(f"{k} {show(v)}" for k, v in roles.items()))
 

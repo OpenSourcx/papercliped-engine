@@ -253,6 +253,15 @@ def apply(project, plan, dry):
     return changed, conflicts
 
 
+def list_on_main_board(project):
+    """Add the project to the main board's list (factory/bin/board). Best effort."""
+    board = project / "factory" / "bin" / "board"
+    if board.exists():
+        res = run(sys.executable, str(board), "add", "--quiet", str(project), check=False)
+        if res.returncode == 0:
+            print("listed on the main board (factory/bin/board)")
+
+
 def read_source(project):
     f = project / SOURCE_FILE
     return json.loads(f.read_text()) if f.exists() else None
@@ -309,6 +318,7 @@ def cmd_install(args):
             target.chmod(target.stat().st_mode | 0o111)
         print(f"  {path}")
     write_source(project, src, commit, "origin/main")
+    list_on_main_board(project)
     print(f"installed the factory from {src.repo_name()} at {commit[:7]} into {project}")
 
 
@@ -358,6 +368,7 @@ def cmd_adopt(args, project, src, commit, manifest):
         print(f"{changed} file(s) would change, {conflicts} conflict(s). Rerun without --check to apply.")
         return
     write_source(project, src, commit, "origin/main")
+    list_on_main_board(project)
     print(f"done: {changed} file(s) changed, {conflicts} conflict(s). Review with `git diff`, "
           "run factory/bin/agent doctor and factory/checks.sh, then commit.")
     if conflicts:
@@ -390,6 +401,7 @@ def cmd_update(args, dry):
         print(f"{changed} file(s) would change, {conflicts} conflict(s). Run factory/bin/update to apply.")
         return
     write_source(project, src, new, ref)
+    list_on_main_board(project)
     print(f"done: {changed} file(s) changed, {conflicts} conflict(s). Review with `git diff`, "
           "run factory/bin/agent doctor and factory/checks.sh, then commit.")
     if conflicts:

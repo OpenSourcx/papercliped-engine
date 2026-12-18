@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Phone access: the main factory board on your private Tailscale network.
+
+Opt-in. Nothing changes until you run `on`. Then Tailscale Serve gives the
+board an HTTPS address that only devices on your tailnet can open, and the
+board lets in only the Tailscale users you allow (you, to start with), while
+this machine is in Connected serve (Settings, Machine). It is never public: this plugin never uses Tailscale Funnel, and `status` warns if
+Funnel is on for its port.
+
+Usage:
+  factory/plugins/tailnet on [--https-port N] [--port N] [--print]
+                        turn it on: allow you, and run `tailscale serve` for the board
+  factory/plugins/tailnet off [--print]
+                        turn it off and stop the Tailscale Serve address
+  factory/plugins/tailnet status
+                        is it on, the phone address, who's allowed, any problems
+  factory/plugins/tailnet allow LOGIN
+                        let another Tailscale user see the board (their login,
+                        like someone@example.com); `allow '*'` lets in everyone
+                        on your tailnet
+  factory/plugins/tailnet deny LOGIN
+                        take a user off the list
+  factory/plugins/tailnet actions on|off
+                        let the people you allowed by name answer jobs that wait on
+                        you (accept, reject, reply) from the phone (on, the default),
+                        or keep the phone read only (off)
+
+Options:
+  --https-port N   the port on your tailnet address (default 8443)
+  --port N         the local port the board listens on for Tailscale (default 8701;
+                   the desktop board stays on 8700)
+  --print          show the tailscale command instead of running it
+
+How it works: the main board (`factory/bin/board`) keeps serving your desktop on
+http://localhost:8700. With this plugin on, it also listens on 127.0.0.1:8701.
+`tailscale serve` passes tailnet traffic to that port and adds the visitor's
+Tailscale login to every request. Requests without an allowed login get a 403:
+that covers tagged devices, Funnel traffic and anything else that isn't a
+person on your tailnet. From the phone you can answer a job that waits on you
+(accept and merge, reject, or send the agent a note), if your login is on the
+allow list by name (`allow '*'` lets people look, never act). Settings, keys
+and sign-ins open only on the desktop board.
+
+Settings live in ~/.factory/tailnet.json (FACTORY_HOME moves it).
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".factory")).expanduser()
+CONFIG = HOME / "tailnet.json"
+DEFAULTS = {"enabled": False, "port": 8701, "https_port": 8443, "allow": [], "actions": "allowed"}
+
+
+def die(msg, code=1):
+    print(f"tailnet: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+# ---- Settings (the board reads these too) -----------------------------------
+
+
+def load():
+    try:
+        data = json.loads(CONFIG.read_text())
+    except (OSError, ValueError):
+        data = {}
+    cfg = dict(DEFAULTS)
+    cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
+    cfg["allow"] = [str(a).strip() for a in cfg.get("allow") or [] if str(a).strip()]
+    return cfg
+
+
+def save(cfg):
+    HOME.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+    tmp.replace(CONFIG)
+
+
+def viewer(headers, cfg):
+    """The Tailscale user behind a request, if they may see the board; else None.
+    Tailscale Serve sets Tailscale-User-Login (and strips any copy the client
+    sent). Tagged devices and Funnel traffic get no login, so they're refused."""
+    login = (headers.get("Tailscale-User-Login") or "").strip()
+    if not login:
+        return None
+    allow = {a.lower() for a in cfg["allow"]}
+    if "*" not in allow and login.lower() not in allow:
+        return None
+    return {"login": login, "name": (headers.get("Tailscale-User-Name") or "").strip() or login}
+
+
+def refused_page(headers):
+    login = (headers.get("Tailscale-User-Login") or "").strip()
+    if login:
+        why = (f"<p>{esc(login)} isn't allowed to see this board.</p>"
+               f"<p>The board's owner can let you in with:</p>"
+               f"<pre style='white-space:pre-wrap;word-break:break-all'>factory/plugins/tailnet allow {esc(login)}</pre>")
+    else:
+        why = ("<p>This board opens only through Tailscale Serve, for a person signed in "
+               "to the tailnet. Tagged devices and public links can't open it.</p>")
+    return ("<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>Factory board</title><body style='background:#14151b;color:#e4e5ea;"
+            "font:15px/1.5 -apple-system,sans-serif;padding:28px'>"
+            f"<h1 style='font-size:18px'>Not allowed</h1>{why}</body>").encode()
+
+
+def serve_mode():
+    """This machine's serve mode, as factory/bin/settings keeps it in
+    ~/.factory/board.json: self (the board opens only on this machine) or
+    connected (this is the main host; phones reach it through this plugin).
+    Unset: connected while the plugin is on."""
+    try:
+        serve = json.loads((HOME / "board.json").read_text()).get("serve")
+    except (OSError, ValueError, AttributeError):
+        serve = None
+    return serve if serve in {"self", "connected"} else ("connected" if load()["enabled"] else "self")
+
+
+def self_serve_page():
+    """What a phone sees while this machine is in self-serve mode."""
+    return ("<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>Factory board</title><body style='background:#14151b;color:#e4e5ea;"
+            "font:15px/1.5 -apple-system,sans-serif;padding:28px'>"
+            "<h1 style='font-size:18px'>Self-serve mode</h1>"
+            "<p>This machine serves its board only to itself, on localhost. To open it from "
+            "your phone or another device, switch it to Connected serve: Settings, Machine, on "
+            "the desktop board, or <code>factory/bin/settings serve connected</code>.</p></body>").encode()
+
+
+def esc(s):
+    return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;").replace("'", "&#39;"))
+
+
+# ---- Tailscale ---------------------------------------------------------------
+
+
+def tailscale_bin():
+    """`tailscale`, or on WSL the Windows app's `tailscale.exe` (Windows is
+    usually where Tailscale runs; WSL passes localhost through to it)."""
+    for name in ("tailscale", "tailscale.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def ts(*args, check=True):
+    exe = tailscale_bin()
+    if not exe:
+        die("the tailscale command isn't installed here. Install Tailscale first:\n"
+            "  Linux:          curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up\n"
+            "  WSL on Windows: install the Windows app from https://tailscale.com/download and sign in;\n"
+            "                  WSL then finds tailscale.exe by itself")
+    res = subprocess.run([exe, *args], capture_output=True, text=True)
+    if check and res.returncode != 0:
+        msg = (res.stderr or res.stdout).strip()
+        hint = ""
+        if "access denied" in msg.lower() or "permission" in msg.lower():
+            hint = ("\nOn Linux, let your user change Tailscale settings once with:\n"
+                    "  sudo tailscale set --operator=$USER")
+        die(f"`tailscale {' '.join(args)}` failed: {msg[-600:]}{hint}")
+    return res
+
+
+def me():
+    """(login, tailnet DNS name) of this machine's Tailscale."""
+    st = json.loads(ts("status", "--json").stdout or "{}")
+    if st.get("BackendState") != "Running":
+        die(f"Tailscale isn't connected here (state: {st.get('BackendState') or 'unknown'}). "
+            "Sign in first: `tailscale up` (or the Tailscale app on Windows).")
+    me_ = st.get("Self") or {}
+    user = (st.get("User") or {}).get(str(me_.get("UserID"))) or {}
+    dns = (me_.get("DNSName") or "").rstrip(".")
+    return user.get("LoginName"), dns
+
+
+def funnel_on(port):
+    """True if Tailscale Funnel (public) is on for this port."""
+    res = ts("serve", "status", "--json", check=False)
+    try:
+        st = json.loads(res.stdout or "{}")
+    except ValueError:
+        return False
+    return any(k.endswith(f":{port}") and v for k, v in (st.get("AllowFunnel") or {}).items())
+
+
+def port_open(port):
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+# ---- Commands ----------------------------------------------------------------
+
+
+def serve_cmd(cfg, off=False):
+    cmd = ["serve", "--bg", f"--https={cfg['https_port']}", f"http://127.0.0.1:{cfg['port']}"]
+    return ["serve", f"--https={cfg['https_port']}", "off"] if off else cmd
+
+
+def cmd_on(opts):
+    cfg = load()
+    if "--https-port" in opts:
+        cfg["https_port"] = int(opts["--https-port"])
+    if "--port" in opts:
+        cfg["port"] = int(opts["--port"])
+    if cfg["port"] == 8700:
+        die("--port 8700 is the desktop board's; pick another")
+    login, dns = me()
+    if login and not cfg["allow"]:
+        cfg["allow"] = [login]
+    if not cfg["allow"]:
+        die("couldn't tell your Tailscale login; add it with: factory/plugins/tailnet allow you@example.com")
+    if funnel_on(cfg["https_port"]):
+        die(f"Tailscale Funnel (public) is on for port {cfg['https_port']}. The board must stay private:\n"
+            f"  tailscale funnel --https={cfg['https_port']} off\nthen run this again, or pick --https-port.")
+    cfg["enabled"] = True
+    save(cfg)
+    cmd = serve_cmd(cfg)
+    if "--print" in opts:
+        print("Run this to give the board its tailnet address:\n  tailscale " + " ".join(cmd))
+    else:
+        res = ts(*cmd)
+        out = (res.stdout + res.stderr).strip()
+        if out:
+            print(out)
+    print(f"\nOn. Allowed: {', '.join(cfg['allow'])}")
+    if serve_mode() == "self":
+        print("This machine is in self-serve mode, so the board still turns phones away. "
+              "Switch it: factory/bin/settings serve connected (or Settings, Machine).")
+    if dns:
+        print(f"Phone address: https://{dns}:{cfg['https_port']}/")
+    print("Restart the main board (factory/bin/board) so it starts listening for Tailscale.")
+    if not port_open(cfg["port"]):
+        print(f"(Nothing is on 127.0.0.1:{cfg['port']} yet: the board starts it.)")
+
+
+def cmd_off(opts):
+    cfg = load()
+    cfg["enabled"] = False
+    save(cfg)
+    cmd = serve_cmd(cfg, off=True)
+    if "--print" in opts:
+        print("Run this to remove the board's tailnet address:\n  tailscale " + " ".join(cmd))
+    elif tailscale_bin():
+        ts(*cmd, check=False)
+    print("Off. The board turns phone visits away now, and stops listening for them when you restart it.")
+
+
+def cmd_status():
+    cfg = load()
+    print(f"plugin:   {'on' if cfg['enabled'] else 'off'}   ({CONFIG})")
+    print(f"allowed:  {', '.join(cfg['allow']) or 'nobody yet'}")
+    print(f"answers:  {'off, the phone is read only' if cfg['actions'] == 'off' else 'on for the people allowed by name'}")
+    print(f"board:    127.0.0.1:{cfg['port']} {'listening' if port_open(cfg['port']) else 'not listening (start factory/bin/board)'}")
+    mode = serve_mode()
+    print(f"serve:    {mode}" + ("   (self serve: phones are turned away; "
+                                 "factory/bin/settings serve connected to let them in)" if mode == "self" else ""))
+    if not tailscale_bin():
+        print("tailscale: not installed here")
+        return
+    res = ts("status", "--json", check=False)
+    try:
+        st = json.loads(res.stdout or "{}")
+    except ValueError:
+        st = {}
+    dns = ((st.get("Self") or {}).get("DNSName") or "").rstrip(".")
+    print(f"tailscale: {st.get('BackendState') or 'unknown'}" + (f", {dns}" if dns else ""))
+    if dns and cfg["enabled"]:
+        print(f"address:  https://{dns}:{cfg['https_port']}/")
+    if funnel_on(cfg["https_port"]):
+        print(f"WARNING:  Tailscale Funnel is on for port {cfg['https_port']}, which makes it public. "
+              f"Turn it off: tailscale funnel --https={cfg['https_port']} off")
+
+
+def cmd_allow(login, add=True):
+    cfg = load()
+    low = login.lower()
+    if add:
+        if low not in {a.lower() for a in cfg["allow"]}:
+            cfg["allow"].append(login)
+    else:
+        cfg["allow"] = [a for a in cfg["allow"] if a.lower() != low]
+    save(cfg)
+    print(f"allowed: {', '.join(cfg['allow']) or 'nobody'}")
+    if add and login == "*":
+        print("Everyone signed in to your tailnet can now see the board (tagged devices still can't).")
+
+
+def main(argv):
+    if not argv or argv[0] in {"-h", "--help", "help"}:
+        print(__doc__.strip())
+        return
+    cmd, rest = argv[0], argv[1:]
+    opts = {}
+    while rest and cmd in {"on", "off"}:
+        a = rest.pop(0)
+        if a == "--print":
+            opts[a] = True
+        elif a in {"--https-port", "--port"} and rest:
+            opts[a] = rest.pop(0)
+        else:
+            die(f"bad argument {a}")
+    if cmd == "on":
+        return cmd_on(opts)
+    if cmd == "off":
+        return cmd_off(opts)
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "actions":
+        if rest not in (["on"], ["off"]):
+            die("usage: factory/plugins/tailnet actions on|off")
+        cfg = load()
+        cfg["actions"] = "allowed" if rest[0] == "on" else "off"
+        save(cfg)
+        print("phone: people you allowed by name can answer jobs" if rest[0] == "on" else "phone: read only")
+        return
+    if cmd in {"allow", "deny"}:
+        if len(rest) != 1:
+            die(f"usage: factory/plugins/tailnet {cmd} LOGIN")
+        return cmd_allow(rest[0], add=cmd == "allow")
+    die(f"unknown command {cmd!r}\n\n{__doc__.strip()}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

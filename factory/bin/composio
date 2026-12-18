@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Composio: the factory's OAuth broker for apps like Google Drive.
+
+Composio keeps the Google sign-in (its own managed OAuth app, so you need no
+Google Cloud project). The factory keeps only ids that aren't secret, in
+config.json `backups.composio`: user_id, auth_config_id, connected_account_id.
+Your Composio API key stays on this machine: COMPOSIO_API_KEY in your
+environment, or saved in ~/.factory/secrets.json (settings window, Providers
+tab, or `factory/bin/settings key set COMPOSIO_API_KEY`). Never in git.
+
+Usage:
+  factory/bin/composio status    is the key there, and is Google Drive connected
+  factory/bin/composio connect   print a Connect Link for Google Drive, wait for
+                                 you to finish signing in, then save the ids
+
+Talks to Composio's REST API with Python's standard library: no SDK install.
+"""
+
+import getpass
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".factory")).expanduser()
+API = os.environ.get("COMPOSIO_BASE_URL", "https://backend.composio.dev").rstrip("/")
+KEY_ENV = "COMPOSIO_API_KEY"
+TOOLKIT = "googledrive"
+
+
+class ComposioError(Exception):
+    pass
+
+
+def api_key():
+    if os.environ.get(KEY_ENV):
+        return os.environ[KEY_ENV]
+    try:
+        return json.loads((HOME / "secrets.json").read_text()).get(KEY_ENV)
+    except (OSError, ValueError):
+        return None
+
+
+def call(method, path, body=None, query=None, timeout=60):
+    key = api_key()
+    if not key:
+        raise ComposioError(f"no Composio API key: save {KEY_ENV} in the settings window (Project tab, Job backups) "
+                            f"or run `factory/bin/settings key set {KEY_ENV}`")
+    url = API + path + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"x-api-key": key, "Content-Type": "application/json",
+                                          "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        try:
+            err = json.loads(e.read() or b"{}").get("error") or {}
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+        except ValueError:
+            msg = None
+        if e.code == 401:
+            raise ComposioError("Composio didn't accept the API key (HTTP 401)")
+        raise ComposioError(f"Composio said HTTP {e.code}" + (f": {msg}" if msg else ""))
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise ComposioError(f"couldn't reach Composio: {getattr(e, 'reason', e)}")
+    try:
+        return json.loads(raw or b"{}")
+    except ValueError:
+        raise ComposioError("Composio answered with something that isn't JSON")
+
+
+def settings_of(config):
+    c = dict((config.get("backups") or {}).get("composio") or {})
+    c.setdefault("user_id", "")
+    c.setdefault("folder", "factory-backups")
+    if not c["user_id"]:
+        c["user_id"] = "factory-" + re.sub(r"[^A-Za-z0-9_-]", "-", getpass.getuser() or "me")
+    return c
+
+
+def find_auth_config():
+    """An existing Google Drive auth config in your Composio project, if any."""
+    res = call("GET", "/api/v3.1/auth_configs", query={"toolkit_slug": TOOLKIT, "limit": 50})
+    for item in res.get("items") or []:
+        slug = ((item.get("toolkit") or {}).get("slug") or "").lower()
+        if slug == TOOLKIT and (item.get("status") or "ENABLED").upper() == "ENABLED" and item.get("id"):
+            return item["id"]
+    return None
+
+
+def ensure_auth_config(c):
+    if c.get("auth_config_id"):
+        return c["auth_config_id"]
+    found = find_auth_config()
+    if found:
+        return found
+    res = call("POST", "/api/v3.1/auth_configs",
+               {"toolkit": {"slug": TOOLKIT},
+                "auth_config": {"type": "use_composio_managed_auth", "name": "Software factory: Google Drive"}})
+    ac = (res.get("auth_config") or {}).get("id") or res.get("id")
+    if not ac:
+        raise ComposioError("Composio didn't return an auth config id")
+    return ac
+
+
+def start_link(c, callback_url=None):
+    """A Connect Link (good for about 10 minutes). Open it, sign in to Google;
+    the connected account turns ACTIVE when you're done."""
+    ac = ensure_auth_config(c)
+    body = {"auth_config_id": ac, "user_id": c["user_id"]}
+    if callback_url:
+        body["callback_url"] = callback_url
+    res = call("POST", "/api/v3.1/connected_accounts/link", body)
+    url, account = res.get("redirect_url"), res.get("connected_account_id") or res.get("id")
+    if not url or not url.startswith("https://"):
+        raise ComposioError("Composio didn't return a Connect Link")
+    return {"redirect_url": url, "connected_account_id": account, "auth_config_id": ac, "user_id": c["user_id"]}
+
+
+def account_status(c, account_id=None):
+    """ACTIVE, INITIATED, EXPIRED, FAILED... or None when there's no account."""
+    account_id = account_id or c.get("connected_account_id")
+    query = {"user_ids": c["user_id"], "toolkit_slugs": TOOLKIT}
+    if account_id:
+        query["connected_account_ids"] = account_id
+    items = call("GET", "/api/v3.1/connected_accounts", query=query).get("items") or []
+    if not items:
+        return None
+    return (items[0].get("status") or "").upper() or None
+
+
+def status(config):
+    """For the settings window and `status`: never raises."""
+    c = settings_of(config)
+    info = {"key": bool(api_key()), "key_env": KEY_ENV, "user_id": c["user_id"],
+            "connected_account_id": c.get("connected_account_id") or None,
+            "folder": c["folder"], "state": None, "connected": False, "error": None}
+    if not info["key"]:
+        info["error"] = f"no {KEY_ENV} saved"
+        return info
+    if not info["connected_account_id"]:
+        return info
+    try:
+        info["state"] = account_status(c)
+        info["connected"] = info["state"] == "ACTIVE"
+    except ComposioError as e:
+        info["error"] = str(e)
+    return info
+
+
+def execute(c, slug, arguments):
+    """Run one of Composio's tools as this user's connected account."""
+    body = {"user_id": c["user_id"], "version": "latest", "arguments": arguments}
+    if c.get("connected_account_id"):
+        body["connected_account_id"] = c["connected_account_id"]
+    res = call("POST", f"/api/v3.1/tools/execute/{slug}", body, timeout=120)
+    if not res.get("successful", False):
+        raise ComposioError(f"{slug} failed: {res.get('error') or 'no reason given'}")
+    return res.get("data") or {}
+
+
+# ---- Command line -----------------------------------------------------------
+
+
+def read_config():
+    return json.loads((REPO / "factory" / "config.json").read_text())
+
+
+def save_ids(link):
+    """Write the non-secret ids into config.json through the settings module,
+    which keeps a copy of the old file in ~/.factory/backups."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("factory_settings", str(REPO / "factory" / "bin" / "settings"))
+    spec = importlib.util.spec_from_loader("factory_settings", loader)
+    settings = importlib.util.module_from_spec(spec)
+    loader.exec_module(settings)
+    config, version = settings.read_config(REPO)
+    b = config.setdefault("backups", {})
+    comp = b.setdefault("composio", {})
+    comp.update({k: link[k] for k in ("user_id", "auth_config_id", "connected_account_id") if link.get(k)})
+    settings.write_config(REPO, config, version)
+
+
+def main(argv):
+    if not argv or argv[0] in {"-h", "--help", "help"}:
+        print(__doc__.strip())
+        return 0
+    try:
+        config = read_config()
+        if argv[0] == "status":
+            s = status(config)
+            if not s["key"]:
+                print(f"no Composio key: save {KEY_ENV} first")
+                return 1
+            print(f"user {s['user_id']}: Google Drive " +
+                  ("connected" if s["connected"] else f"not connected ({s['state'] or 'never linked'})") +
+                  (f"; {s['error']}" if s["error"] else ""))
+            return 0 if s["connected"] else 1
+        if argv[0] == "connect":
+            link = start_link(settings_of(config))
+            save_ids(link)
+            print("Open this link and sign in to Google (it works for about 10 minutes):\n")
+            print(f"  {link['redirect_url']}\n")
+            print("Waiting for you to finish...", flush=True)
+            c = settings_of(read_config())
+            for _ in range(120):
+                state = account_status(c, link["connected_account_id"])
+                if state == "ACTIVE":
+                    print("Google Drive is connected. Job backups can use it now.")
+                    return 0
+                if state in {"FAILED", "EXPIRED"}:
+                    print(f"the sign-in ended as {state}; run connect again")
+                    return 1
+                time.sleep(5)
+            print("still waiting after 10 minutes; run `factory/bin/composio status` once you've signed in")
+            return 1
+        print(f"unknown command {argv[0]!r}\n\n{__doc__.strip()}", file=sys.stderr)
+        return 2
+    except ComposioError as e:
+        print(f"composio: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

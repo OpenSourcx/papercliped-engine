@@ -126,5 +126,64 @@
       "cache_write_1h": 0.2,
       "cache_read": 0.01
     }
+  },
+  "repo": {
+    "visibility": "auto",
+    "track_config": true
+  },
+  "memory": {
+    "enabled": true,
+    "brief_chars": 4000,
+    "max_entries": 300,
+    "recurring_after": 2,
+    "stale_days": 120
+  },
+  "adaptive": {
+    "enabled": false,
+    "roles": [
+      "builder"
+    ],
+    "by_risk": {
+      "low": {
+        "builder": [
+          "claude:sonnet",
+          "claude:opus"
+        ]
+      }
+    },
+    "by_size": {},
+    "step_up": {
+      "claude:haiku": "claude:sonnet",
+      "claude:sonnet": "claude:opus"
+    },
+    "step_up_after_failed_rounds": 1,
+    "max_steps": 2,
+    "learn_from_history": true,
+    "history_min_rounds": 4,
+    "history_fail_rate": 0.6,
+    "history_window": 10,
+    "budget_share_limit": 0.75
+  },
+  "output": {
+    "style": "full",
+    "by_role": {}
+  },
+  "backups": {
+    "enabled": false,
+    "to": "composio",
+    "composio": {
+      "user_id": "",
+      "auth_config_id": "",
+      "connected_account_id": "",
+      "folder": "factory-backups"
+    },
+    "rclone": {
+      "remote": "gdrive",
+      "folder": "factory-backups"
+    },
+    "repo": {
+      "branch": "factory-jobs",
+      "push": true
+    }
   }
 }

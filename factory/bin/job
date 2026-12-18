@@ -13,6 +13,9 @@ Usage:
   job merge <job>                send the PR to a maintainer for merge
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
   job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
+  job accept <job>               needs-human → merge its PR anyway (sync, gate, merge), with an
+                                 optional note (stdin) as accept.md
+  job answer <job>               needs-info → post your answer (stdin) on the issue and rerun intake
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
   job sync <job>                 refresh reviews, gate and cost from the job's files
   job summary [<job>...]         table of jobs: issue, stage, PR, cost, time
@@ -48,7 +51,7 @@ TRANSITIONS = {
     "review": {"approve", "build", "needs-human"},
     "approve": {"merging", "needs-human"},
     "merging": {"needs-human"},
-    "needs-human": {"build", "rejected"},
+    "needs-human": {"build", "rejected", "merging"},
 }
 TERMINAL = {"merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
@@ -331,6 +334,7 @@ def sync(job):
             "risk": h.get("RISK"),
             "surfaces": [s.strip() for s in h.get("SURFACES", "").split(",")
                          if s.strip() and s.strip() != "none"],
+            "size": (h.get("SIZE") or "").lower() or None,
         }
     if job["round"]:
         rd = round_dir(job)
@@ -404,6 +408,13 @@ def advance(job, stage, budget=False):
         require(job["pr"] and pr_state(job) == "MERGED", "the PR isn't merged")
         if old == "needs-human":
             label("issue", job["issue"], remove=LABELS["needs_human"])
+
+    elif old == "needs-human" and stage == "merging":
+        require((d / "accept.md").exists(), "use `job accept` to merge a job that waits on you")
+        require(job["pr"], "the job has no PR to merge")
+        note = (d / "accept.md").read_text().split("\n", 1)[1].strip()
+        comment("issue", job["issue"], f"### Factory: accepted, merging PR #{job['pr']}\n\n{note}")
+        label("issue", job["issue"], remove=LABELS["needs_human"])
 
     elif stage == "rejected" and old in WAITING:
         require((d / "rejection.md").exists(), "use `job reject` to reject a waiting job")
@@ -531,7 +542,70 @@ def advance(job, stage, budget=False):
 
     job["stage"] = stage
     job["ended"] = now() if stage in TERMINAL | WAITING else None
+    if stage not in TERMINAL:
+        write_style(job)
+    if stage == "spec":
+        memory(job, "brief")
+    elif stage in TERMINAL | {"needs-human"}:
+        memory(job, "learn")
+    if stage in TERMINAL | WAITING:
+        backup(job)
     return job
+
+
+def backup(job):
+    """With job backups on (config.json backups), copy the job's folder to the
+    backup in the background: a slow upload never holds up the pipeline."""
+    if not (CONFIG.get("backups") or {}).get("enabled") or not (BIN / "backup").exists():
+        return
+    save(job)
+    log = job_dir(job["id"]) / "runs"
+    log.mkdir(exist_ok=True)
+    with open(log / "backup.log", "a") as out:
+        subprocess.Popen([sys.executable, str(BIN / "backup"), "push", job["id"], "--quiet"],
+                         stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+STYLE_ROLES = ("intake", "spec-writer", "builder", "reviewer", "approver")
+
+
+def write_style(job):
+    """style.md: how agents write the prose in their files (config.json
+    output.style, output.by_role; the styles are in factory/styles.json).
+    Rewritten on every move, so a change in settings reaches the next agent."""
+    out = CONFIG.get("output") or {}
+    try:
+        styles = json.loads((FACTORY / "styles.json").read_text())
+    except (OSError, ValueError):
+        return
+    styles = {k: v for k, v in styles.items() if not k.startswith("_") and isinstance(v, dict)}
+    default = out.get("style") or "full"
+    by_role = out.get("by_role") or {}
+    picks = {r: by_role.get(r) or default for r in STYLE_ROLES}
+    path = job_dir(job["id"]) / "style.md"
+    if all(v == "full" for v in picks.values()) or not all(v in styles for v in picks.values()):
+        path.unlink(missing_ok=True)  # the default, or an unknown style: agents write as they always have
+        return
+    lines = ["# Output style", "",
+             "How to write the prose in your file: summaries, notes, the PR's description, comments",
+             "for the human. Keep the first line, every heading and every machine-read line exactly",
+             "as your instructions say; the style changes only the words under them.", ""]
+    for name in dict.fromkeys(picks.values()):
+        roles = [r for r, v in picks.items() if v == name]
+        lines += [f"## {styles[name]['label']} (for {', '.join(roles)})", "", styles[name]["how"], ""]
+    path.write_text("\n".join(lines))
+
+
+def memory(job, what):
+    """factory/bin/memory brief|learn, best effort: memory never blocks a job.
+    It reads job.json, so save the move first."""
+    if not (BIN / "memory").exists() or not (CONFIG.get("memory") or {}).get("enabled", True):
+        return
+    save(job)
+    res = subprocess.run([sys.executable, str(BIN / "memory"), what, job["id"], "--quiet"],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"job: memory {what} failed (the job goes on): {res.stderr.strip()[-200:]}", file=sys.stderr)
 
 
 # ---- Commands --------------------------------------------------------------
@@ -569,8 +643,17 @@ def cmd_create(number):
         "cost_usd": 0.0, "started": now(), "ended": None,
     }
     write_issue_md(job)
+    write_style(job)
     save(job)
+    list_on_main_board()
     print(job_id)
+
+
+def list_on_main_board():
+    """Make sure the main board (factory/bin/board) knows this project. Best effort."""
+    board = BIN / "board"
+    if board.exists():
+        subprocess.run([sys.executable, str(board), "add", "--quiet", str(REPO)], capture_output=True)
 
 
 def cmd_queue():
@@ -640,7 +723,7 @@ def cmd_feedback(job, text):
         die("no feedback on stdin")
     d = job_dir(job["id"])
     k = len(list(d.glob("feedback-*.md"))) + 1
-    (d / f"feedback-{k}.md").write_text(f"# Feedback {k}\n\nFrom @{operator()} after the job escalated.\n\n{text.strip()}\n")
+    (d / f"feedback-{k}.md").write_text(f"# Feedback {k}\n\nFrom {actor()} after the job escalated.\n\n{text.strip()}\n")
     job = sync(job)
     job["budget_base_usd"] = job["cost_usd"]  # feedback opens a fresh budget window
     save(advance(job, "build"))
@@ -663,12 +746,47 @@ def cmd_budget_stop(job):
     print(f"{job['id']}: needs-human (budget ${spent:.2f} of ${cap})")
 
 
+def actor():
+    """Who acted: you, or the Tailscale user the phone board names."""
+    via = os.environ.get("FACTORY_ACTOR", "").strip()
+    return f"@{operator()}" + (f" (on the board, as {via})" if via else "")
+
+
+def cmd_accept(job, text):
+    """You accept an escalated job as it is: the merge runs like an approved one,
+    so the branch still syncs with the base branch and passes the gate first."""
+    if job["stage"] != "needs-human":
+        die(f"{job['id']} is in {job['stage']}, not needs-human")
+    if not job["pr"]:
+        die(f"{job['id']} has no PR yet; give feedback or reject it")
+    note = text.strip() or "Accepted as it is."
+    (job_dir(job["id"]) / "accept.md").write_text(f"ACCEPTED\n\nBy {actor()} while the job was needs-human.\n\n{note}\n")
+    save(advance(sync(job), "merging"))
+    cmd_merge(job)
+
+
+def cmd_answer(job, text):
+    """Answer intake's question for the issue's author: post it on the issue and
+    run intake again."""
+    if job["stage"] != "needs-info":
+        die(f"{job['id']} is in {job['stage']}, not needs-info")
+    if not text.strip():
+        die("no answer on stdin")
+    # Posted as you, without the factory's marker, so intake reads it as your reply.
+    via = os.environ.get("FACTORY_ACTOR", "").strip()
+    job = sync(job)  # first, so nothing is posted if the issue can't be read
+    gh("issue", "comment", str(job["issue"]), "--body",
+       text.strip() + (f"\n\n(sent from the factory board as {via})" if via else ""))
+    save(advance(job, "intake"))
+    print(f"{job['id']}: answered, back to intake")
+
+
 def cmd_reject(job, text):
     if job["stage"] not in WAITING:
         die(f"{job['id']} is in {job['stage']}, not needs-info or needs-human")
     if not text.strip():
         die("no reason on stdin")
-    (job_dir(job["id"]) / "rejection.md").write_text(f"REJECTED\n\nBy @{operator()} while the job was {job['stage']}.\n\n{text.strip()}\n")
+    (job_dir(job["id"]) / "rejection.md").write_text(f"REJECTED\n\nBy {actor()} while the job was {job['stage']}.\n\n{text.strip()}\n")
     save(advance(sync(job), "rejected"))
     print(f"{job['id']}: rejected")
 
@@ -729,6 +847,10 @@ def main(argv):
             cmd_feedback(resolve(args[0]), sys.stdin.read())
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
+        elif cmd == "accept" and len(args) == 1:
+            cmd_accept(resolve(args[0]), "" if sys.stdin.isatty() else sys.stdin.read())
+        elif cmd == "answer" and len(args) == 1:
+            cmd_answer(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:
             cmd_agents(sync(resolve(args[0])), args[1])
         elif cmd == "sync" and len(args) == 1:

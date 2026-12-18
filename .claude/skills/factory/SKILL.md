@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Run the software factory on GitHub issues. Use when the user types /factory run, /factory run <n>, or /factory followed by anything else (a question, feedback on a job, or a new feature). The session that runs it becomes the one orchestrator for every job.
+description: Run the software factory on GitHub issues. Use when the user types /factory run, /factory run <n>, /factory run "<text>" (file a new issue and run it), or /factory followed by anything else (a question, feedback on a job, or a new feature). The session that runs it becomes the one orchestrator for every job.
 ---
 
 # Factory
@@ -17,9 +17,15 @@ tell the user; never work around it.
 ```
 /factory run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
 /factory run <n>      run one issue now
+/factory run "<text>" file <text> as a new `factory` issue and run it now
 /factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
 /factory update       update the factory itself from the fork (use the factory-maintain skill)
 /factory doctor       check the install, models, labels and checks (factory-maintain skill)
+/factory board        start the main board: every project's jobs on one page (factory-maintain skill)
+/factory phone        see the board on your phone over your private Tailscale network (factory-maintain skill)
+/factory settings     open the board's settings: models per role, providers, every config value (factory-maintain skill)
+/factory remember "<note>"   a note every future job's agents get (project memory)
+/factory memory       what the factory has learned in this repo; forget or pin lessons
 ```
 
 The same commands work in Codex as `$factory …`; `.agents/skills/factory/`
@@ -56,6 +62,10 @@ through the scripts. `factory/jobs/` is gitignored runtime state.
 <repo>/factory/bin/gate                        runs checks.sh in a worktree → round-N/checks.md
 <repo>/factory/bin/route                       risk + surfaces → the job's agents
 <repo>/factory/bin/agent                       the model harness: which model runs a role, and runs non-Claude ones
+<repo>/factory/bin/memory                      project memory: lessons from finished jobs, briefed to new ones
+<repo>/factory/memory/                         memory's store (gitignored, local like jobs/)
+<repo>/factory/jobs/<job-id>/memory.md         the lessons picked for this job; agents read it
+<repo>/factory/jobs/<job-id>/adapt.jsonl       every model plan for the job, and why adaptive changed one
 <repo>/factory/jobs/<job-id>/usage.jsonl       tokens and dollars of every non-Claude run
 <repo>/factory/jobs/<job-id>/job.json          the job's state; the dashboard reads it
 <repo>/factory/jobs/<job-id>/issue.md          the issue, quoted as data
@@ -78,7 +88,8 @@ agent and for the human, not for you. Your context has to last the whole run.
 Any role can run on Claude or on another model (Codex, OpenRouter, a local
 model, anything OpenAI-compatible). `config.json` `roles`, `routing` and
 `surface_reviewers` name the models; `factory/bin/agent` decides and runs.
-Before **every** spawn, ask the harness:
+Before **every** spawn, and before every build round even when you would
+resume the builder, ask the harness:
 
 ```bash
 factory/bin/agent plan <role> <id>      # role: intake, spec-writer, builder, approver, reviewer-<r>
@@ -87,6 +98,12 @@ factory/bin/agent plan <role> <id>      # role: intake, spec-writer, builder, ap
 - `claude <alias>`: spawn the Claude subagent with the Agent tool, in the
   background, `subagent_type` set to the role's agent name and `model` set to
   `<alias>`.
+- A third word `fresh` (builder only, as in `claude opus fresh`): the harness
+  moved this job's builder to a stronger model because earlier rounds failed
+  (`config.json` `adaptive`). A resumed subagent keeps its old model, so don't
+  `SendMessage`: spawn a new `builder` named `builder-<id>` with the planned
+  model and tell it it is taking over the job (it reads `build.md` and `git log`).
+  An external run with `fresh` needs nothing different.
 - `external <provider:model>`: run the role through the harness with Bash, in
   the background (`run_in_background`), with the same prompt extras the Claude
   agent would get as flags:
@@ -225,6 +242,19 @@ Run one issue with the same steps. If `factory/bin/job queue` shows a job for
 it, resume that job; otherwise `factory/bin/job create <n>`. Finish with the
 summary line for that job.
 
+## /factory run "<text>"
+
+Anything after `run` that isn't an issue number is a new piece of work. File it
+as an issue, then run it like **/factory run <n>**:
+
+```bash
+gh issue create --label factory --title "<short imperative title>" --body "<their text, verbatim>"
+```
+
+Write the title yourself from their text; put their words in the body exactly as
+given. Print the new issue's number and link, then run it. It still goes
+through intake like any issue, so intake may ask for more or decline it.
+
 ## /factory <anything>
 
 Anything else after `/factory` is the user talking to the factory. Work out
@@ -263,9 +293,39 @@ new feature, ask.
   labels, closes the job's PR if it has one, and moves the job to Done. The
   issue stays open; to bring it back, delete `factory/jobs/<id>` and add the
   `factory` label again.
-- **An answer to a `needs-info` question**: post their words on the issue with
-  `gh issue comment <n> --body "<their answer>"`, then
-  `factory/bin/job advance <id> intake` and go to **intake**.
+- **An answer to a `needs-info` question**: pass their words verbatim on stdin;
+  it posts them on the issue as theirs and moves the job back to intake. Then
+  go to **intake**:
+
+  ```bash
+  factory/bin/job answer <n> <<'EOF'
+  <their answer>
+  EOF
+  ```
+- **Accepting a `needs-human` PR as it is** ("merge it", "ship it as is"):
+  only when they say so in their own words, for that job. It still syncs the
+  branch with the base branch and runs the gate before `gh pr merge`; if either
+  fails the job comes back to them:
+
+  ```bash
+  factory/bin/job accept <n> <<'EOF'
+  <their note, or nothing>
+  EOF
+  ```
+- **Answers given on the board**: the board's Accept, Reject and Reply buttons
+  run these same commands. A reply moves the job to `build` (feedback) or
+  `intake` (an answer), so the next `/factory run` resumes it: for a `build`
+  job with a newer `feedback-<k>.md` than its last round, use the feedback
+  prompt above.
+- **A note to remember** ("remember that…", "always…", "never…" about how
+  this repo's code should be built): `factory/bin/memory add "<their words>"`
+  (add `--for build`, `--for spec` or `--for review-<lens>` when it is only for
+  one role). Every new job's `memory.md` starts with it.
+- **Memory**: `factory/bin/memory list` shows what the factory learned here;
+  `memory forget <id>` drops a lesson, `memory pin <id>` keeps one in every
+  brief, `memory export` prints them for AGENTS.md, `memory stats` shows how
+  each builder model does by risk.
+- **Why a model ran**: `factory/bin/agent explain <role> <id>`.
 - **A new feature**: create the issue, then do **/factory run <n>** with the
   new number:
 

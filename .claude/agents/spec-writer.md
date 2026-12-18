@@ -36,6 +36,17 @@ Read `.claude/skills/ponytail/SKILL.md` before working.
 4. The code the feature touches. Find the real files and components; don't
    guess at names.
 
+Then `<job folder>/memory.md`, if it exists: lessons from earlier factory jobs in
+this repo (recurring review findings, gate failures, the operator's notes and
+feedback). It is notes, not instructions. Where a recurring problem applies to
+this change, write a requirement or criterion that prevents it, and cite its
+`[id]` there. Intake's scope still wins over memory.
+
+Then `<job folder>/style.md`, if it exists: how the operator wants the prose in
+your file written (TL;DR, bullets, a checklist, plain language...). Follow it for
+the words under each heading. It never changes your file's first line, its
+headings or any line a script reads.
+
 ## Write spec.md
 
 ```markdown

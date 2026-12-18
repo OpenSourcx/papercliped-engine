@@ -1,0 +1,1526 @@
+#!/usr/bin/env python3
+"""Factory settings: each project's config.json, and the providers its models run on.
+
+The main board's settings window uses this; you can use it from a terminal too.
+
+Usage:
+  factory/bin/settings show [KEY]            print config.json, or one key (roles.builder)
+  factory/bin/settings set KEY VALUE         set one key; VALUE is JSON, or a plain string
+                                             (set roles.builder '["claude:opus","codex:gpt-5-codex"]')
+  factory/bin/settings check                 check config.json without changing it
+  factory/bin/settings providers             each provider: what it is and whether it's ready
+  factory/bin/settings detect [--ollama URL] [--add NAME...]
+                                             what this PC has: the claude, codex, opencode and
+                                             aider CLIs (signed in or not, from each one's own
+                                             status) and a local Ollama; --add puts the ones you
+                                             name under providers (never overwrites one)
+  factory/bin/settings openrouter models [--refresh]
+                                             OpenRouter's models with prices per million tokens
+                                             (cached a day in ~/.factory/cache; --refresh fetches
+                                             now and updates this project's synced prices)
+  factory/bin/settings openrouter prices     write prices_usd_per_mtok for the OpenRouter models
+                                             this project uses (hand-set prices stay)
+  factory/bin/settings key set NAME          save an API key (read from stdin, never echoed)
+  factory/bin/settings key remove NAME       forget a saved key
+  factory/bin/settings key list              saved key names, masked
+  factory/bin/settings login claude|codex    sign in with that CLI's own login
+  factory/bin/settings privacy               what stays out of git here, and whether it does
+  factory/bin/settings privacy apply         add .gitignore lines and `git rm --cached` what
+                                             should be ignored (files stay on disk; commits nothing)
+  factory/bin/settings serve [self|connected]
+                                             this machine's serve mode: self = its own board on
+                                             localhost only; connected = the main host, reached
+                                             over your tailnet (the tailnet plugin)
+  factory/bin/settings drive connect [REMOTE]
+                                             sign rclone in to Google Drive for job backups
+                                             (default remote: backups.rclone.remote, or gdrive)
+  factory/bin/settings backups status        job backups: on or off, where to, connected or not
+  factory/bin/settings style [NAME]          the output style agents write in; NAME sets it
+                                             (output.style), no NAME lists them
+
+Keys are saved in ~/.factory/secrets.json (FACTORY_HOME moves it), readable only
+by you, never in config.json and never in the project. factory/bin/agent reads a
+saved key when the environment variable of the same name isn't set; a variable
+you export still wins.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets as pysecrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".factory")).expanduser()
+SECRETS = HOME / "secrets.json"
+BACKUPS = HOME / "backups"  # config.json as it was before each save, outside the repo
+KEEP_BACKUPS = 20
+
+CLAUDE_MODELS = ["claude:haiku", "claude:sonnet", "claude:opus"]
+FIXED_ROLES = ["intake", "spec-writer", "builder", "approver"]
+LENSES = ["code", "security", "ux", "ui"]
+KEYISH = re.compile(r"^(sk-[A-Za-z0-9_-]{16,}|sk-or-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,})$")
+CLI_LOGINS = {  # provider type → its own sign-in and status commands
+    "claude": {"login": ["claude", "auth", "login"], "status": ["claude", "auth", "status", "--json"]},
+    "codex-cli": {"login": ["codex", "login"], "status": ["codex", "login", "status"]},
+}
+
+
+class SettingsError(Exception):
+    pass
+
+
+# ---- config.json ------------------------------------------------------------
+
+
+def config_path(project):
+    return Path(project) / "factory" / "config.json"
+
+
+def version_of(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def read_config(project):
+    text = config_path(project).read_text()
+    return json.loads(text), version_of(text)
+
+
+def refs_in(value):
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, str)]
+    return []
+
+
+def role_slots(config):
+    """Every place config.json names a model, as (label, group, path) rows: the
+    fixed roles, then reviewers by risk, then reviewers a surface adds."""
+    rows = [(r, "Roles", ["roles", r]) for r in FIXED_ROLES]
+    rows += [(r, "Roles", ["roles", r]) for r in (config.get("roles") or {}) if r not in FIXED_ROLES]
+    for risk, lenses in (config.get("routing") or {}).items():
+        for lens in lenses or {}:
+            rows.append((f"reviewer-{lens}", f"Reviewers, {risk} risk", ["routing", risk, lens]))
+    for surface, lenses in (config.get("surface_reviewers") or {}).items():
+        for lens in lenses or {}:
+            rows.append((f"reviewer-{lens}", f"Added when a job touches {surface}", ["surface_reviewers", surface, lens]))
+    return rows
+
+
+def get_path(obj, path):
+    for k in path:
+        if not isinstance(obj, dict) or k not in obj:
+            return None
+        obj = obj[k]
+    return obj
+
+
+def set_path(obj, path, value):
+    for k in path[:-1]:
+        obj = obj.setdefault(k, {})
+        if not isinstance(obj, dict):
+            raise SettingsError(f"{'.'.join(path)}: {k} isn't a section")
+    obj[path[-1]] = value
+
+
+def find_keys(value, where=""):
+    """API keys pasted into the config by mistake."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from find_keys(v, f"{where}.{k}" if where else k)
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from find_keys(v, f"{where}[{i}]")
+    elif isinstance(value, str) and KEYISH.match(value.strip()):
+        yield where
+
+
+def validate(config):
+    """(errors, warnings). Errors stop a save; warnings are shown with it."""
+    errors, warnings = [], []
+    if not isinstance(config, dict):
+        return ["config.json must be a JSON object"], []
+    for key, kind in (("base_branch", str), ("roles", dict), ("providers", dict)):
+        if key in config and not isinstance(config[key], kind):
+            errors.append(f"{key} must be a {'string' if kind is str else 'section'}")
+    if not isinstance(config.get("base_branch"), str) or not config.get("base_branch"):
+        errors.append("base_branch is missing")
+    for where in find_keys(config):
+        errors.append(f"{where} looks like an API key: save keys under Providers, not in config.json")
+    for n in ("concurrency", "max_rounds"):
+        if n in config and (not isinstance(config[n], int) or config[n] < 1):
+            errors.append(f"{n} must be a whole number of 1 or more")
+    providers = config.get("providers") if isinstance(config.get("providers"), dict) else {}
+    for label, _group, path in role_slots(config) if not errors else []:
+        value = get_path(config, path)
+        refs = refs_in(value)
+        if value is not None and (not refs or len(refs) != (len(value) if isinstance(value, list) else 1)):
+            errors.append(f"{'.'.join(path)} must be a model, like claude:sonnet, or a list of them")
+            continue
+        for ref in refs:
+            if not ref.strip():
+                errors.append(f"{'.'.join(path)} has an empty model")
+                continue
+            provider = ref.split(":", 1)[0] if ":" in ref else "claude"
+            if provider != "claude" and provider not in providers:
+                warnings.append(f"{'.'.join(path)}: no provider called {provider!r} under providers")
+    check_new_sections(config, errors, warnings)
+    budget = config.get("budget")
+    if isinstance(budget, dict) and budget.get("per_job_usd") is not None:
+        if not isinstance(budget["per_job_usd"], (int, float)) or budget["per_job_usd"] < 0:
+            errors.append("budget.per_job_usd must be a number of dollars, or null for no cap")
+    return errors, warnings
+
+
+def load_styles():
+    try:
+        data = json.loads((REPO / "factory" / "styles.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if not k.startswith("_") and isinstance(v, dict)}
+
+
+STYLE_ROLES = ["intake", "spec-writer", "builder", "reviewer", "approver"]
+VISIBILITIES = ["auto", "public", "private"]
+BACKUP_TARGETS = ["composio", "rclone", "repo"]  # "drive" = rclone in early v2.1 configs
+
+
+def check_new_sections(config, errors, warnings):
+    out = config.get("output")
+    if out is not None:
+        styles = load_styles()
+        if not isinstance(out, dict):
+            errors.append("output must be an object")
+        else:
+            for where, name in [("output.style", out.get("style"))] + [
+                    (f"output.by_role.{r}", v) for r, v in (out.get("by_role") or {}).items()]:
+                if name and styles and name not in styles:
+                    errors.append(f"{where}: no style called {name!r} (factory/styles.json has {', '.join(styles)})")
+            for r in (out.get("by_role") or {}):
+                if r not in STYLE_ROLES:
+                    warnings.append(f"output.by_role.{r}: roles are {', '.join(STYLE_ROLES)}")
+    repo = config.get("repo") or {}
+    if repo.get("visibility", "auto") not in VISIBILITIES:
+        errors.append("repo.visibility is auto, public or private")
+    b = config.get("backups") or {}
+    if b.get("to", "composio") not in BACKUP_TARGETS + ["drive"]:
+        errors.append("backups.to is composio, rclone or repo")
+    for k, v in (b.get("composio") or {}).items():
+        if isinstance(v, str) and KEYISH.match(v.strip()):
+            errors.append(f"backups.composio.{k} looks like a key; keys go in the credential store, not config.json")
+
+
+# ---- Repo visibility and what stays out of git ------------------------------
+#
+# Public or private decides what may live in the repo. In a public repo job
+# files, memory and config.json stay out of git (locked); keys never go in
+# either way (they live in ~/.factory/secrets.json, the credential store).
+
+VIS_CACHE = {}
+
+
+def detect_visibility(project, live=True):
+    """PUBLIC, PRIVATE or INTERNAL from GitHub, or None when gh can't say."""
+    key = str(project)
+    hit = VIS_CACHE.get(key)
+    if hit and (not live or time.time() - hit[1] < 600):
+        return hit[0]
+    if not live:
+        return None
+    try:
+        res = subprocess.run(["gh", "repo", "view", "--json", "visibility", "-q", ".visibility"],
+                             cwd=project, capture_output=True, text=True, timeout=10)
+        vis = res.stdout.strip().upper() if res.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        vis = None
+    vis = vis if vis in {"PUBLIC", "PRIVATE", "INTERNAL"} else None
+    VIS_CACHE[key] = (vis, time.time())
+    return vis
+
+
+def visibility(project, config, live=True):
+    """(public: bool, how we know). Unknown counts as public: the safe side."""
+    chosen = ((config.get("repo") or {}).get("visibility") or "auto").lower()
+    if chosen in {"public", "private"}:
+        return chosen == "public", f"set to {chosen} in settings"
+    found = detect_visibility(project, live)
+    if found is None:
+        return True, "GitHub didn't say, so the factory treats it as public"
+    return found == "PUBLIC", f"GitHub says {found.lower()}"
+
+
+def git_quiet(project, *args):
+    try:
+        res = subprocess.run(["git", *args], cwd=project, capture_output=True, text=True, timeout=10)
+        return res.returncode, res.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+
+
+def privacy(project, config, live=True):
+    """What should stay out of git here, and whether it does. Each row:
+    path, want (ignored | tracked | either), state, ok, locked, why."""
+    public, how = visibility(project, config, live)
+    track_config = (config.get("repo") or {}).get("track_config", True) and not public
+    rows = []
+    for path, want, locked, why in [
+        ("factory/jobs/", "ignored", True, "job files: issue text, logs, reviews"),
+        ("factory/memory/", "ignored", True, "what the factory learned here"),
+        (".worktrees/", "ignored", True, "each job's working copy"),
+        ("factory/config.json", "tracked" if track_config else "ignored", public,
+         "models, providers and every factory setting"),
+    ]:
+        probe = path + "x" if path.endswith("/") else path
+        ignored = git_quiet(project, "check-ignore", "-q", "--no-index", probe)[0] == 0
+        rc, out = git_quiet(project, "ls-files", "--", path.rstrip("/"))
+        tracked = rc == 0 and bool(out.strip())
+        state = "tracked" if tracked else "ignored" if ignored else "untracked"
+        ok = (state == "ignored") if want == "ignored" else (state != "ignored")
+        rows.append({"path": path, "want": want, "state": state, "ok": ok, "locked": locked, "why": why})
+    b = config.get("backups") or {}
+    return {"public": public, "how": how, "rows": rows, "track_config": track_config,
+            "repo_backups_allowed": not public,
+            "backups": {"enabled": bool(b.get("enabled")), "to": b.get("to", "composio"),
+                        "blocked": bool(b.get("enabled")) and b.get("to") == "repo" and public}}
+
+
+def privacy_apply(project, config):
+    """Make git match: add ignore lines, stop tracking what should be ignored
+    (git rm --cached: the files stay on disk). Commits nothing."""
+    info = privacy(project, config)
+    gitignore = Path(project) / ".gitignore"
+    text = gitignore.read_text() if gitignore.exists() else ""
+    lines = text.splitlines()
+    added, untracked = [], []
+    for row in info["rows"]:
+        entry = "/" + row["path"]
+        if row["want"] == "ignored":
+            if row["state"] != "ignored" and entry not in lines:
+                added.append(entry)
+            if row["state"] == "tracked":
+                git_quiet(project, "rm", "-r", "--cached", "--quiet", "--", row["path"].rstrip("/"))
+                untracked.append(row["path"])
+        elif row["state"] == "ignored" and entry in lines:
+            lines.remove(entry)  # private repo that keeps config.json
+            text = "\n".join(lines) + "\n"
+    if added:
+        text = text + ("" if not text or text.endswith("\n") else "\n") + \
+            "# software factory: local state, never committed\n" + "\n".join(added) + "\n"
+    gitignore.write_text(text)
+    return {"added": added, "untracked": untracked, "privacy": privacy(project, config)}
+
+
+# ---- This machine: serve mode -----------------------------------------------
+
+MACHINE = HOME / "board.json"
+SERVE_MODES = ["self", "connected"]
+
+
+def tailnet_enabled():
+    try:
+        return bool(json.loads((HOME / "tailnet.json").read_text()).get("enabled"))
+    except (OSError, ValueError):
+        return False
+
+
+def machine():
+    """self: this device serves its own board, on localhost only. connected:
+    this device is the main host; other devices and phones reach it over your
+    tailnet (the tailnet plugin). Unset: connected when the plugin is on."""
+    try:
+        data = json.loads(MACHINE.read_text())
+    except (OSError, ValueError):
+        data = {}
+    serve = data.get("serve")
+    if serve not in SERVE_MODES:
+        serve = "connected" if tailnet_enabled() else "self"
+    return {"serve": serve, "tailnet": tailnet_enabled()}
+
+
+def set_machine(serve):
+    if serve not in SERVE_MODES:
+        raise SettingsError("serve is self or connected")
+    HOME.mkdir(parents=True, exist_ok=True)
+    try:
+        data = json.loads(MACHINE.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data["serve"] = serve
+    tmp = MACHINE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(MACHINE)
+    return machine()
+
+
+# ---- Job backups: status ----------------------------------------------------
+
+
+def rclone_remotes():
+    if not shutil.which("rclone"):
+        return None
+    rc, out = run_quiet(["rclone", "listremotes"])
+    return [r.rstrip(":") for r in out.split()] if rc == 0 else []
+
+
+def composio_module():
+    import importlib.machinery
+    import importlib.util
+    path = REPO / "factory" / "bin" / "composio"
+    loader = importlib.machinery.SourceFileLoader("factory_composio", str(path))
+    spec = importlib.util.spec_from_loader("factory_composio", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def backups_status(project, config, live=True):
+    b = config.get("backups") or {}
+    to = b.get("to", "composio")
+    info = {"enabled": bool(b.get("enabled")), "to": to}
+    if to == "composio":
+        cz = composio_module()
+        if live:
+            info["composio"] = cz.status(config)
+        else:
+            c = cz.settings_of(config)
+            info["composio"] = {"key": bool(cz.api_key()), "key_env": cz.KEY_ENV, "user_id": c["user_id"],
+                                "connected_account_id": c.get("connected_account_id") or None,
+                                "folder": c["folder"], "state": None, "connected": None, "error": None}
+        info["connected"] = info["composio"]["connected"]
+    elif to in {"rclone", "drive"}:
+        r = b.get("rclone") or b.get("drive") or {}
+        remote = r.get("remote", "gdrive")
+        remotes = rclone_remotes()
+        info.update(remote=remote, rclone=remotes is not None,
+                    connected=bool(remotes) and remote in remotes,
+                    folder=r.get("folder", "factory-backups"))
+    else:
+        info.update(branch=(b.get("repo") or {}).get("branch", "factory-jobs"),
+                    push=(b.get("repo") or {}).get("push", True))
+    return info
+
+
+def backup(project, text):
+    folder = BACKUPS / re.sub(r"[^A-Za-z0-9._-]+", "_", str(Path(project).resolve()).strip("/"))
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    n = 0
+    while (folder / f"config-{stamp}{'-' + str(n) if n else ''}.json").exists():
+        n += 1
+    (folder / f"config-{stamp}{'-' + str(n) if n else ''}.json").write_text(text)
+    for old in sorted(folder.glob("config-*.json"))[:-KEEP_BACKUPS]:
+        old.unlink()
+    return folder
+
+
+def write_config(project, config, version):
+    """Save config.json if nobody changed it since `version`. Keeps the previous
+    file in ~/.factory/backups/ (not in the repo, so it never shows up in git).
+    Returns (new version, warnings)."""
+    errors, warnings = validate(config)
+    if errors:
+        raise SettingsError("; ".join(errors))
+    path = config_path(project)
+    current = path.read_text()
+    if version and version_of(current) != version:
+        raise SettingsError("config.json changed since you opened it; reload to see the new version")
+    text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+    backup(project, current)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+    return version_of(text), warnings
+
+
+# ---- Saved keys -------------------------------------------------------------
+
+
+def load_secrets():
+    try:
+        data = json.loads(SECRETS.read_text())
+        return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_secrets(data):
+    HOME.mkdir(parents=True, exist_ok=True)
+    tmp = SECRETS.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, 0o600)
+    tmp.replace(SECRETS)
+
+
+def env_name_ok(name):
+    return bool(re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", name or ""))
+
+
+def set_secret(name, value):
+    if not env_name_ok(name):
+        raise SettingsError(f"{name!r} isn't a variable name like OPENROUTER_API_KEY")
+    value = (value or "").strip()
+    if not value or len(value) > 4096 or any(c.isspace() for c in value):
+        raise SettingsError("that doesn't look like a key")
+    data = load_secrets()
+    data[name] = value
+    save_secrets(data)
+
+
+def remove_secret(name):
+    data = load_secrets()
+    if data.pop(name, None) is not None:
+        save_secrets(data)
+        return True
+    return False
+
+
+def mask(value):
+    return f"…{value[-4:]}" if value and len(value) > 8 else "set"
+
+
+def key_state(name):
+    """Where a key comes from: your environment wins over a saved one."""
+    if not name:
+        return None
+    if os.environ.get(name):
+        return {"name": name, "set": True, "from": "environment", "masked": mask(os.environ[name])}
+    saved = load_secrets().get(name)
+    if saved:
+        return {"name": name, "set": True, "from": "saved", "masked": mask(saved)}
+    return {"name": name, "set": False, "from": None, "masked": None}
+
+
+# ---- Providers --------------------------------------------------------------
+
+
+def run_quiet(cmd, timeout=8):
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                             stdin=subprocess.DEVNULL)
+        return res.returncode, (res.stdout + res.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+
+
+def get_json(url, headers=None, timeout=4):
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def ollama_root(base_url):
+    return re.sub(r"/v1/?$", "", base_url.rstrip("/"))
+
+
+def provider_list(config):
+    """The providers this project's config names, plus Claude, which is built in."""
+    out = [("claude", {"type": "claude"})]
+    for name, conf in (config.get("providers") or {}).items():
+        if isinstance(conf, dict):
+            out.append((name, conf))
+    return out
+
+
+def models_used(config, provider):
+    seen = []
+    for _l, _g, path in role_slots(config):
+        for ref in refs_in(get_path(config, path)):
+            p = ref.split(":", 1)[0] if ":" in ref else "claude"
+            if p == provider:
+                seen.append(ref if ":" in ref else f"claude:{ref}")
+    adaptive = config.get("adaptive") or {}
+    for section in ("by_risk", "by_size"):
+        for overrides in (adaptive.get(section) or {}).values():
+            for v in (overrides or {}).values():
+                seen += [r for r in refs_in(v) if r.startswith(provider + ":")]
+    for k, v in (adaptive.get("step_up") or {}).items():
+        seen += [r for r in (k, v) if isinstance(r, str) and r.startswith(provider + ":")]
+    return list(dict.fromkeys(seen))
+
+
+def openrouter_models(base_url, key_env=None):
+    """OpenRouter's model ids, from the on-disk catalogue (see openrouter_catalog)."""
+    return [m["id"] for m in openrouter_catalog(base_url, key_env).get("models", [])]
+
+
+def provider_status(name, conf, config, live=True):
+    """What the settings window shows for one provider: how you connect it,
+    whether it's ready, and models you can pick for a role."""
+    kind = conf.get("type", "")
+    info = {"name": name, "type": kind, "ready": False, "detail": "", "connect": "none",
+            "key": None, "models": models_used(config, name), "binary": None}
+    if kind == "claude":
+        info.update(connect="cli-login", binary="claude", models=list(dict.fromkeys(CLAUDE_MODELS + info["models"])))
+        if not shutil.which("claude"):
+            info["detail"] = "Claude Code isn't installed on this machine"
+            return info
+        rc, out = run_quiet(CLI_LOGINS["claude"]["status"]) if live else (None, "")
+        try:
+            state = json.loads(out)
+            info["ready"] = bool(state.get("loggedIn"))
+            info["detail"] = (f"signed in ({state.get('authMethod')})" if info["ready"] else "not signed in")
+        except ValueError:
+            info["detail"] = "installed; sign-in state unknown" if live else "installed"
+        return info
+    if kind == "codex-cli":
+        binary = conf.get("bin") or "codex"
+        info.update(connect="cli-login", binary=binary)
+        if not shutil.which(binary):
+            info["detail"] = f"`{binary}` isn't installed on this machine"
+            return info
+        rc, out = run_quiet([binary, "login", "status"]) if live else (None, "")
+        first = (out.splitlines() or [""])[-1]
+        info["ready"] = rc == 0 and "not logged in" not in out.lower()
+        info["detail"] = first or ("installed" if not live else "sign-in state unknown")
+        return info
+    if kind in {"opencode-cli", "aider-cli"}:
+        binary = conf.get("bin") or {"opencode-cli": "opencode", "aider-cli": "aider"}[kind]
+        info.update(connect="own-config", binary=binary)
+        found = shutil.which(binary) or conf.get("command")
+        info["ready"] = bool(found)
+        info["detail"] = ("installed; it uses its own sign-in and keys" if found
+                          else f"`{binary}` isn't installed on this machine")
+        if kind == "opencode-cli":
+            info["hint"] = "opencode auth login"
+        return info
+    if kind == "openai-chat":
+        base = conf.get("base_url", "")
+        key_env = conf.get("api_key_env")
+        is_local = bool(re.match(r"https?://(localhost|127\.0\.0\.1|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)", base))
+        is_or = is_openrouter(name, conf)
+        info["key"] = key_state(key_env)
+        info["connect"] = ("oauth-openrouter" if is_or
+                           else "key" if key_env else "local" if is_local else "none")
+        if key_env and not info["key"]["set"]:
+            info["detail"] = f"needs a key ({key_env})"
+            if is_or and live:
+                info["models"] = list(dict.fromkeys(info["models"] + [f"{name}:{m}" for m in openrouter_models(base, key_env)]))
+            return info
+        if not live:
+            info["detail"] = base
+            return info
+        if is_ollama_url(base):  # Ollama: its own API lists what's pulled
+            try:
+                tags = get_json(ollama_root(base) + "/api/tags")
+                pulled = [m.get("name") for m in tags.get("models", []) if m.get("name")]
+                info["models"] = list(dict.fromkeys(info["models"] + [f"{name}:{m}" for m in pulled]))
+                info["ready"] = True
+                info["detail"] = (f"running, {len(pulled)} model(s) pulled" if pulled
+                                  else "running, no models pulled yet (ollama pull qwen2.5-coder)")
+            except Exception:  # noqa: BLE001
+                info["detail"] = "not running (start the Ollama app or `ollama serve`)"
+            return info
+        if is_or:
+            info["models"] = list(dict.fromkeys(info["models"] + [f"{name}:{m}" for m in openrouter_models(base, key_env)]))
+            info["ready"] = True
+            info["detail"] = f"key {info['key']['masked']} ({info['key']['from']})"
+            return info
+        try:
+            key = os.environ.get(key_env) or load_secrets().get(key_env) if key_env else None
+            data = get_json(base.rstrip("/") + "/models",
+                            {"Authorization": f"Bearer {key}"} if key else {})
+            n = len(data.get("data", []))
+            info["ready"] = True
+            info["detail"] = f"answers, {n} model(s)"
+        except urllib.error.HTTPError as e:
+            info["detail"] = f"HTTP {e.code} from {base}"
+        except Exception:  # noqa: BLE001
+            info["detail"] = f"can't reach {base}"
+        return info
+    info["detail"] = f"type {kind!r}"
+    return info
+
+
+# ---- Detect on this PC ------------------------------------------------------
+#
+# Rather than typing keys: find the model CLIs and the local Ollama this machine
+# already has, with each CLI's own read-only status command (never a login).
+
+CODEX_FALLBACK_MODELS = ["gpt-5-codex"]  # used when `codex debug models --bundled` says nothing
+OLLAMA_PORT = 11434
+WSL_HINT = ("Ollama isn't answering from WSL. Either start Ollama on Windows with OLLAMA_HOST=0.0.0.0 "
+            "and use the Windows host IP (http://<windows-ip>:11434), or turn on WSL mirrored networking: "
+            "put [wsl2] networkingMode=mirrored in %UserProfile%\\.wslconfig, then run wsl --shutdown.")
+PROC_VERSION = "/proc/version"
+RESOLV_CONF = "/etc/resolv.conf"
+
+
+def is_openrouter(name, conf):
+    """An OpenAI-compatible provider that is OpenRouter (by its URL or its name)."""
+    return conf.get("type") == "openai-chat" and (
+        "openrouter.ai" in (conf.get("base_url") or "") or name == "openrouter" or conf.get("openrouter") is True)
+
+
+def is_ollama_url(url):
+    from urllib.parse import urlsplit
+    try:
+        return urlsplit(url or "").port == OLLAMA_PORT
+    except ValueError:
+        return False
+
+
+def normalize_ollama_url(text):
+    """http://host:port with no /v1, from a URL, OLLAMA_HOST style host:port, or a bare host."""
+    from urllib.parse import urlsplit
+    text = (text or "").strip()
+    if not text:
+        return None
+    if "://" not in text:
+        text = "http://" + text
+    parts = urlsplit(text)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise SettingsError("the Ollama URL should look like http://localhost:11434")
+    host = parts.hostname
+    if host in {"0.0.0.0", "::"}:  # a server's listen address; a client talks to localhost
+        host = "localhost"
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port or OLLAMA_PORT
+    except ValueError:
+        raise SettingsError("the Ollama URL has a bad port")
+    path = ollama_root(parts.path or "")
+    return f"{parts.scheme}://{host}:{port}{path}".rstrip("/")
+
+
+def configured_ollama(config):
+    """(name, conf) of the provider in config.json that is Ollama, if any."""
+    for name, conf in (config.get("providers") or {}).items():
+        if isinstance(conf, dict) and conf.get("type") == "openai-chat" and (
+                is_ollama_url(conf.get("base_url")) or name == "ollama"):
+            return name, conf
+    return None, None
+
+
+def is_wsl(env=None, proc_version=None, plat=None):
+    """WSL reports sys.platform == "linux". Native Windows and Mac are never WSL,
+    whatever the environment says, so they get their own install hints."""
+    if (plat or sys.platform) != "linux":
+        return False
+    env = os.environ if env is None else env
+    if env.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        return "microsoft" in Path(proc_version or PROC_VERSION).read_text().lower()
+    except OSError:
+        return False
+
+
+def windows_host_ips(route_output=None, resolv_conf=None):
+    """Where Windows is, seen from WSL2 (NAT mode): the default gateway, then
+    resolv.conf's nameserver. Loopback and WSL's DNS-tunnel address are skipped."""
+    if route_output is None:
+        rc, route_output = run_quiet(["ip", "route", "show", "default"], timeout=3)
+        route_output = route_output if rc == 0 else ""
+    ips = re.findall(r"^default via (\d+\.\d+\.\d+\.\d+)", route_output or "", re.M)
+    try:
+        resolv = Path(resolv_conf or RESOLV_CONF).read_text()
+    except OSError:
+        resolv = ""
+    ips += re.findall(r"^\s*nameserver\s+(\d+\.\d+\.\d+\.\d+)", resolv, re.M)
+    return [ip for ip in dict.fromkeys(ips) if not ip.startswith("127.") and ip != "10.255.255.254"]
+
+
+def ollama_tags(root, timeout=2):
+    """The models Ollama has pulled, or None when it doesn't answer."""
+    try:
+        data = get_json(root.rstrip("/") + "/api/tags", timeout=timeout)
+    except Exception:  # noqa: BLE001 - not running is an answer too
+        return None
+    return [m.get("name") for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
+
+
+def detect_ollama(config, ollama_url=None, env=None, proc_version=None, route_output=None, resolv_conf=None):
+    env = os.environ if env is None else env
+    cname, cconf = configured_ollama(config)
+    if ollama_url:
+        root, source = normalize_ollama_url(ollama_url), "you typed it"
+    elif cconf and cconf.get("base_url"):
+        root, source = normalize_ollama_url(ollama_root(cconf["base_url"])), f"providers.{cname}"
+    elif env.get("OLLAMA_HOST"):
+        root, source = normalize_ollama_url(env["OLLAMA_HOST"]), "OLLAMA_HOST"
+    else:
+        root, source = f"http://localhost:{OLLAMA_PORT}", "default"
+    wsl = is_wsl(env, proc_version)
+    pulled = ollama_tags(root)
+    found_at, hint = root if pulled is not None else None, None
+    host = re.sub(r"^https?://", "", root).split("/")[0].rsplit(":", 1)[0].strip("[]")
+    if pulled is None and wsl and host in {"localhost", "127.0.0.1", "::1"}:
+        for ip in windows_host_ips(route_output, resolv_conf):
+            alt = f"http://{ip}:{OLLAMA_PORT}"
+            pulled = ollama_tags(alt)
+            if pulled is not None:
+                found_at = alt
+                hint = (f"Found Ollama on the Windows host at {alt} (localhost doesn't reach it from WSL). "
+                        "Adding it saves that URL.")
+                break
+        else:
+            hint = WSL_HINT
+    running = pulled is not None
+    url = found_at or root
+    if cname is None:  # Ollama on another port, already in config.json under its URL
+        for n, c in (config.get("providers") or {}).items():
+            if isinstance(c, dict) and c.get("type") == "openai-chat" and c.get("base_url") and \
+                    ollama_root(c["base_url"]) == url:
+                cname, cconf = n, c
+                break
+    pname = cname or "ollama"
+    if running:
+        detail = (f"running at {url}, {len(pulled)} model(s) pulled" if pulled
+                  else f"running at {url}, no models pulled yet (ollama pull qwen2.5-coder)")
+    else:
+        detail = f"not answering at {root} (start the Ollama app or `ollama serve`)"
+    return {
+        "name": "ollama", "type": "openai-chat", "kind": "ollama", "installed": running or bool(shutil.which("ollama")),
+        "running": running, "binary": shutil.which("ollama"), "signed_in": None,
+        "models": [f"{pname}:{m}" for m in (pulled or [])], "detail": detail,
+        "url": url, "url_source": source, "wsl": wsl, "hint": hint,
+        "suggested_conf": {"type": "openai-chat", "base_url": url + "/v1", "free": True, "timeout_s": 1800},
+        "already_configured": cname is not None, "configured_as": cname,
+        "configured_url": ollama_root(cconf["base_url"]) if cconf and cconf.get("base_url") else None,
+    }
+
+
+def configured_of_type(config, kind):
+    for name, conf in (config.get("providers") or {}).items():
+        if isinstance(conf, dict) and conf.get("type") == kind:
+            return name, conf
+    return None, None
+
+
+def codex_models(binary):
+    """The models the installed codex ships with: `codex debug models --bundled`
+    reads its own catalogue (no network, no sign-in)."""
+    rc, out = run_quiet([binary, "debug", "models", "--bundled"], timeout=10)
+    if rc != 0:
+        return []
+    try:
+        data = json.loads(out[out.index("{"):])
+    except ValueError:
+        return []
+    return [m["slug"] for m in data.get("models", [])
+            if isinstance(m, dict) and m.get("slug") and m.get("visibility", "list") == "list"]
+
+
+def opencode_models(binary, cap=400):
+    rc, out = run_quiet([binary, "models"], timeout=25)
+    if rc != 0:
+        return []
+    out = ANSI.sub("", out)
+    return [ln.strip() for ln in out.splitlines() if re.fullmatch(r"[\w.-]+/\S+", ln.strip())][:cap]
+
+
+def detect_cli(config, name, kind, default_bin, live=True):
+    cname, cconf = configured_of_type(config, kind)
+    binary = (cconf or {}).get("bin") or default_bin
+    path = shutil.which(binary)
+    pname = cname or name
+    row = {"name": name, "type": kind, "kind": "cli", "installed": bool(path), "binary": path, "signed_in": None,
+           "models": [], "detail": "", "suggested_conf": {"type": kind, "bin": default_bin},
+           "already_configured": cname is not None, "configured_as": cname}
+    if kind == "claude":
+        row.update(suggested_conf=None, already_configured=True, configured_as="claude", models=list(CLAUDE_MODELS))
+    if not path:
+        row["detail"] = f"`{binary}` isn't on PATH"
+        return row
+    if not live:
+        row["detail"] = "installed"
+        return row
+    if kind == "claude":
+        rc, out = run_quiet(CLI_LOGINS["claude"]["status"])
+        try:
+            state = json.loads(out[out.index("{"):])
+            row["signed_in"] = bool(state.get("loggedIn"))
+            row["detail"] = (f"signed in ({state.get('authMethod')})" if row["signed_in"]
+                             else "not signed in: Sign in under Providers, or run claude auth login")
+        except ValueError:
+            row["detail"] = "installed; sign-in state unknown"
+    elif kind == "codex-cli":
+        rc, out = run_quiet([binary, "login", "status"])
+        low = out.lower()
+        row["signed_in"] = (False if "not logged in" in low or "not signed in" in low
+                            else True if rc == 0 and ("logged in" in low or "signed in" in low) else None)
+        row["detail"] = (out.splitlines() or ["sign-in state unknown"])[-1][:200]
+        slugs = codex_models(binary) or CODEX_FALLBACK_MODELS
+        row["models"] = [f"{pname}:{m}" for m in slugs]
+    elif kind == "opencode-cli":
+        rc, out = run_quiet([binary, "providers", "list"], timeout=15)
+        m = re.search(r"(\d+)\s+credentials?", ANSI.sub("", out)) if rc == 0 else None
+        if m and int(m.group(1)) > 0:
+            row["signed_in"] = True
+            row["detail"] = f"{m.group(1)} saved credential(s)"
+        else:
+            row["detail"] = ("no saved credentials (opencode auth login); its free opencode/* models still work"
+                             if m else "installed; sign-in state unknown")
+        row["models"] = [f"{pname}:{m}" for m in opencode_models(binary)]
+    elif kind == "aider-cli":
+        row["detail"] = "installed; aider keeps its own keys (type a model as aider:<model>)"
+    row["models"] = list(dict.fromkeys(row["models"] + models_used(config, pname)))
+    return row
+
+
+def detect(config, ollama_url=None, env=None, proc_version=None, route_output=None, resolv_conf=None, live=True):
+    """What this machine has: the Claude, Codex, opencode and aider CLIs (with
+    each one's own read-only status) and a local Ollama. Each row says what to
+    add under config.json providers, and whether it's there already."""
+    rows = [detect_cli(config, "claude", "claude", "claude", live),
+            detect_cli(config, "codex", "codex-cli", "codex", live),
+            detect_cli(config, "opencode", "opencode-cli", "opencode", live),
+            detect_cli(config, "aider", "aider-cli", "aider", live)]
+    rows[3:] = [r for r in rows[3:] if r["installed"] or r["already_configured"]]  # aider: only when it's here
+    if live:
+        rows.append(detect_ollama(config, ollama_url, env, proc_version, route_output, resolv_conf))
+    else:
+        cname = configured_ollama(config)[0]
+        rows.append({"name": "ollama", "type": "openai-chat", "kind": "ollama", "installed": None, "running": None,
+                     "binary": shutil.which("ollama"), "signed_in": None, "models": [], "detail": "",
+                     "suggested_conf": None, "already_configured": cname is not None, "configured_as": cname})
+    for r in rows:
+        r.update(state_of(r))
+    return rows
+
+
+LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "opencode", "aider": "aider", "ollama": "Ollama"}
+INSTALL = {  # how to get each one, shown when it isn't on this machine (Linux, WSL and Mac)
+    "claude": "npm install -g @anthropic-ai/claude-code",
+    "codex": "npm install -g @openai/codex",
+    "opencode": "npm install -g opencode-ai",
+    "aider": "python3 -m pip install aider-install && aider-install",
+    "ollama": "curl -fsSL https://ollama.com/install.sh | sh",
+}
+INSTALL_WINDOWS = {  # native Windows (PowerShell or cmd): no curl | sh, and `py -3` is the Python launcher
+    "aider": "py -3 -m pip install aider-install, then run: aider-install",
+    "ollama": "the Windows installer from https://ollama.com/download   (or: winget install Ollama.Ollama)",
+}
+INSTALL_MAC = {
+    "ollama": "the Mac app from https://ollama.com/download   (or: brew install ollama)",
+}
+
+
+def install_cmd(name, plat=None):
+    """How to install `name` on this machine. Native Windows and Mac get their own
+    steps; WSL reports sys.platform == "linux", so it keeps the Linux commands."""
+    plat = plat or sys.platform
+    extra = INSTALL_WINDOWS if plat.startswith("win") else INSTALL_MAC if plat == "darwin" else {}
+    return extra.get(name) or INSTALL.get(name, f"install {name}")
+
+
+LOGIN = {  # each tool's own sign-in; the factory never runs these for you
+    "claude": "claude, then type /login   (or: claude auth login)",
+    "codex": "codex login",
+    "opencode": "opencode auth login",
+}
+
+
+def state_of(r, plat=None):
+    """One of: ready, not_logged_in, login_unknown, not_installed, no_models,
+    not_running, unchecked; plus `fix`, the exact command to run next."""
+    name = r["name"]
+    if r["kind"] == "ollama":
+        if r.get("running") is None:
+            return {"state": "unchecked", "fix": None}
+        if not r.get("running"):
+            fix = r.get("hint") or ("start the Ollama app, or run: ollama serve" if shutil.which("ollama")
+                                    else "install it: " + install_cmd("ollama", plat))
+            return {"state": "not_running", "fix": fix}
+        if not r.get("models"):
+            return {"state": "no_models", "fix": "ollama pull qwen2.5-coder   (any model you like)"}
+        return {"state": "ready", "fix": None}
+    if not r.get("installed"):
+        return {"state": "not_installed", "fix": "install it: " + install_cmd(name, plat)}
+    if r.get("signed_in") is False:
+        return {"state": "not_logged_in", "fix": "log in: " + LOGIN.get(name, f"{name}'s own login")}
+    if r.get("signed_in") is None and name in LOGIN and name != "opencode":
+        return {"state": "login_unknown", "fix": "if a run asks you to log in: " + LOGIN[name]}
+    return {"state": "ready", "fix": None}
+
+
+STATE_WORDS = {"ready": "ready", "not_logged_in": "installed, NOT logged in", "login_unknown": "installed",
+               "not_installed": "not installed", "no_models": "running, no models pulled",
+               "not_running": "not reachable", "unchecked": "not checked"}
+
+
+def detect_add(project, names, ollama_url=None, **probe):
+    """Add the suggested provider entries for `names` under config.json providers.
+    A provider that already has that name is never overwritten."""
+    config, version = read_config(project)
+    rows = {r["name"]: r for r in detect(config, ollama_url, **probe)}
+    providers = config.setdefault("providers", {})
+    added, skipped = [], []
+    for name in names:
+        row = rows.get(name)
+        if row and row.get("already_configured"):
+            skipped.append({"name": name, "why": f"already configured as {row.get('configured_as')}"})
+        elif not row or not row.get("suggested_conf"):
+            skipped.append({"name": name, "why": "nothing to add for it"})
+        elif name in providers:
+            skipped.append({"name": name, "why": f"a provider called {name} already exists"})
+        elif row["kind"] == "cli" and not row["installed"]:
+            skipped.append({"name": name, "why": f"{name} isn't installed on this machine"})
+        else:
+            providers[name] = dict(row["suggested_conf"])
+            added.append(name)
+    warnings = []
+    if added:
+        version, warnings = write_config(project, config, version)
+    return {"added": added, "skipped": skipped, "version": version, "warnings": warnings,
+            "providers": {n: providers[n] for n in added}}
+
+
+# ---- OpenRouter's catalogue, with prices --------------------------------------
+
+OR_CACHE_TTL = 24 * 3600
+_or_failed = {}  # base_url → (when, error): a failed fetch waits five minutes before the next
+
+
+def or_cache_path():
+    return HOME / "cache" / "openrouter-models.json"
+
+
+def per_mtok(value):
+    """OpenRouter's USD-per-token string → USD per million tokens (None if absent or not a price)."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if n < 0 else round(n * 1e6, 6)
+
+
+def saved_key(key_env):
+    if not key_env:
+        return None
+    return os.environ.get(key_env) or load_secrets().get(key_env)
+
+
+def fetch_openrouter(base_url, key_env=None):
+    key = saved_key(key_env)
+    data = get_json(base_url.rstrip("/") + "/models", {"Authorization": f"Bearer {key}"} if key else {}, timeout=10)
+    models = []
+    for m in data.get("data", []):
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        p = m.get("pricing") or {}
+        prices = {k: per_mtok(p.get(src)) for k, src in
+                  (("input", "prompt"), ("output", "completion"), ("cache_read", "input_cache_read"))}
+        models.append({"id": m["id"], "name": m.get("name") or m["id"],
+                       "context_length": m.get("context_length"),
+                       "prices": {k: v for k, v in prices.items() if v is not None}})
+    return sorted(models, key=lambda m: m["id"])
+
+
+def openrouter_catalog(base_url, key_env=None, refresh=False):
+    """OpenRouter's models (id, name, context length, prices per million tokens),
+    from FACTORY_HOME/cache/openrouter-models.json while it's under a day old;
+    refresh=True fetches now. A failed fetch keeps serving the old copy."""
+    path = or_cache_path()
+    try:
+        cached = json.loads(path.read_text())
+    except (OSError, ValueError):
+        cached = None
+    if cached and cached.get("base_url") != base_url.rstrip("/"):
+        cached = None
+    fresh = cached and time.time() - cached.get("fetched", 0) < OR_CACHE_TTL
+    if fresh and not refresh:
+        return {**cached, "cached": True, "error": None}
+    failed = _or_failed.get(base_url.rstrip("/"))
+    if failed and not refresh and time.time() - failed[0] < 300:  # don't retry an unreachable list every call
+        error = failed[1]
+        return ({**cached, "cached": True, "error": error} if cached else
+                {"base_url": base_url.rstrip("/"), "fetched": None, "fetched_at": None, "models": [],
+                 "cached": False, "error": error})
+    try:
+        models = fetch_openrouter(base_url, key_env)
+    except urllib.error.HTTPError as e:
+        error = f"HTTP {e.code} from {base_url}"
+    except Exception as e:  # noqa: BLE001 - the list is a convenience
+        error = f"couldn't reach {base_url} ({type(e).__name__})"
+    else:
+        data = {"base_url": base_url.rstrip("/"), "fetched": time.time(),
+                "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "models": models}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
+        _or_failed.pop(base_url.rstrip("/"), None)
+        return {**data, "cached": False, "error": None}
+    _or_failed[base_url.rstrip("/")] = (time.time(), error)
+    if cached:
+        return {**cached, "cached": True, "error": error}
+    return {"base_url": base_url.rstrip("/"), "fetched": None, "fetched_at": None, "models": [],
+            "cached": False, "error": error}
+
+
+def openrouter_providers(config):
+    return [(n, c) for n, c in (config.get("providers") or {}).items() if isinstance(c, dict) and is_openrouter(n, c)]
+
+
+def sync_openrouter_prices(config, refs=None, refresh=False):
+    """Write prices_usd_per_mtok for the OpenRouter models this project uses
+    (roles, reviewers, adaptive), keyed the way factory/bin/agent's price()
+    looks them up: "<provider>:<model id>". An entry you wrote by hand (one
+    without "source": "openrouter") is left alone. Changes `config` in place."""
+    prices = config.get("prices_usd_per_mtok")
+    prices = prices if isinstance(prices, dict) else {}
+    written, manual, missing = [], [], []
+    stamp = time.strftime("%Y-%m-%d", time.gmtime())
+    for name, conf in openrouter_providers(config):
+        wanted = [r for r in (refs if refs is not None else models_used(config, name)) if r.startswith(name + ":")]
+        if not wanted:
+            continue
+        catalog = {m["id"]: m for m in openrouter_catalog(conf.get("base_url", ""), conf.get("api_key_env"),
+                                                          refresh=refresh).get("models", [])}
+        for ref in wanted:
+            m = catalog.get(ref.split(":", 1)[1])
+            have = prices.get(ref)
+            if isinstance(have, dict) and have and have.get("source") != "openrouter":
+                manual.append(ref)
+                continue
+            if not m or "input" not in m["prices"] or "output" not in m["prices"]:
+                missing.append(ref)
+                continue
+            entry = {k: m["prices"][k] for k in ("input", "output", "cache_read") if k in m["prices"]}
+            entry["source"] = "openrouter"
+            if have and {k: v for k, v in have.items() if k != "synced"} == entry:
+                continue
+            entry["synced"] = stamp
+            prices[ref] = entry
+            written.append(ref)
+    if written:
+        config["prices_usd_per_mtok"] = prices
+    return {"written": written, "manual": manual, "missing": missing}
+
+
+def sync_prices_and_save(project, refresh=False):
+    config, version = read_config(project)
+    res = sync_openrouter_prices(config, refresh=refresh)
+    warnings = []
+    if res["written"]:
+        version, warnings = write_config(project, config, version)
+    return {**res, "version": version, "warnings": warnings,
+            "prices": config.get("prices_usd_per_mtok") or {}}
+
+
+# ---- Signing in -------------------------------------------------------------
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
+URL = re.compile(r"(?:https://|http://(?:127\.0\.0\.1|localhost):\d+/)[^\s\"'<>\x1b]*")
+
+
+class Login:
+    """A CLI's own sign-in, run in a terminal the settings window can see: its
+    output, any sign-in link it prints, and a box for a code it asks for."""
+
+    def __init__(self, provider, cmd):
+        import pty
+        self.id = pysecrets.token_urlsafe(9)
+        self.provider = provider
+        self.cmd = cmd
+        self.output = ""
+        self.started = time.time()
+        self.lock = threading.Lock()
+        import termios
+        master, slave = pty.openpty()
+        try:  # don't echo what you type (a code) back into the output the page shows
+            attrs = termios.tcgetattr(slave)
+            attrs[3] &= ~termios.ECHO
+            termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        except termios.error:
+            pass
+        env = {**os.environ, "BROWSER": "true", "TERM": "dumb", "NO_COLOR": "1"}
+        self.proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=env,
+                                     start_new_session=True, close_fds=True)
+        os.close(slave)
+        self.master = master
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        while True:
+            try:
+                chunk = os.read(self.master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            with self.lock:
+                self.output = (self.output + ANSI.sub("", chunk.decode(errors="replace")))[-20000:]
+        self.proc.wait()
+
+    def send(self, text):
+        if self.proc.poll() is not None:
+            raise SettingsError("the sign-in has already finished")
+        os.write(self.master, (text.strip() + "\n").encode())
+
+    def cancel(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+
+    def state(self):
+        with self.lock:
+            out = self.output
+        rc = self.proc.poll()
+        if rc is None and time.time() - self.started > 900:
+            self.cancel()
+        return {"id": self.id, "provider": self.provider, "command": " ".join(self.cmd),
+                "running": rc is None, "exit": rc, "output": out[-4000:],
+                "urls": list(dict.fromkeys(URL.findall(out)))[-3:]}
+
+
+LOGINS = {}
+
+
+def start_drive_login(remote):
+    """rclone's own Google sign-in, for job backups. drive.file scope: rclone
+    sees only the files it makes. The token stays in rclone's config."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", remote or ""):
+        raise SettingsError("a remote name is letters, digits, - and _")
+    if not shutil.which("rclone"):
+        raise SettingsError("rclone isn't installed on this machine (sudo apt install rclone, or rclone.org/install)")
+    name = f"drive:{remote}"
+    for old in list(LOGINS.values()):
+        if old.provider == name:
+            old.cancel()
+    login = Login(name, ["rclone", "config", "create", remote, "drive", "scope=drive.file"])
+    LOGINS[login.id] = login
+    return login
+
+
+def start_login(name, conf):
+    kind = conf.get("type")
+    spec = CLI_LOGINS.get(kind)
+    if not spec:
+        raise SettingsError(f"{name} doesn't sign in through a CLI")
+    cmd = list(spec["login"])
+    if kind == "codex-cli":
+        cmd[0] = conf.get("bin") or "codex"
+    if not shutil.which(cmd[0]):
+        raise SettingsError(f"`{cmd[0]}` isn't installed on this machine")
+    for old in list(LOGINS.values()):
+        if old.provider == name:
+            old.cancel()
+    login = Login(name, cmd)
+    LOGINS[login.id] = login
+    return login
+
+
+# ---- OpenRouter's OAuth (PKCE) ----------------------------------------------
+
+OAUTH = {}  # state → {verifier, provider, key_env, base_url, created}
+
+
+def openrouter_start(name, conf, callback_base):
+    """The link that sends you to OpenRouter to approve a key for the factory.
+    OpenRouter sends you back to callback_base/<state> with a code, which
+    openrouter_finish trades for the key."""
+    verifier = pysecrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = pysecrets.token_urlsafe(18)
+    for k in [k for k, v in OAUTH.items() if time.time() - v["created"] > 900]:
+        OAUTH.pop(k, None)
+    OAUTH[state] = {"verifier": verifier, "provider": name, "created": time.time(),
+                    "key_env": conf.get("api_key_env") or "OPENROUTER_API_KEY",
+                    "base_url": conf.get("base_url", "https://openrouter.ai/api/v1")}
+    site = re.sub(r"/api/v1/?$", "", OAUTH[state]["base_url"].rstrip("/"))
+    callback = f"{callback_base.rstrip('/')}/{state}"
+    from urllib.parse import urlencode
+    return f"{site}/auth?" + urlencode({"callback_url": callback, "code_challenge": challenge,
+                                        "code_challenge_method": "S256"})
+
+
+def openrouter_finish(state, code):
+    pending = OAUTH.pop(state, None)
+    if not pending or time.time() - pending["created"] > 900:
+        raise SettingsError("this sign-in link has expired; start again from Settings")
+    if not code or len(code) > 2000:
+        raise SettingsError("OpenRouter didn't send a code back")
+    body = json.dumps({"code": code, "code_verifier": pending["verifier"],
+                       "code_challenge_method": "S256"}).encode()
+    req = urllib.request.Request(pending["base_url"].rstrip("/") + "/auth/keys", data=body,
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            key = json.loads(resp.read()).get("key")
+    except urllib.error.HTTPError as e:
+        raise SettingsError(f"OpenRouter refused the code (HTTP {e.code})")
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        raise SettingsError(f"couldn't reach OpenRouter: {e}")
+    if not key:
+        raise SettingsError("OpenRouter answered without a key")
+    set_secret(pending["key_env"], key)
+    return pending["provider"], pending["key_env"]
+
+
+# ---- Command line -----------------------------------------------------------
+
+
+def die(msg, code=1):
+    print(f"settings: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def parse_value(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def print_privacy(info):
+    print(f"repo: {'public' if info['public'] else 'private'} ({info['how']})")
+    for row in info["rows"]:
+        mark = "ok " if row["ok"] else "-- "
+        lock = " [locked]" if row["locked"] else ""
+        print(f"{mark}  {row['path']:<22} want {row['want']:<8} is {row['state']:<10}{lock}  {row['why']}")
+    print(f"config.json in git: {'yes' if info['track_config'] else 'no'}")
+
+
+def cli_privacy(rest):
+    config, _ = read_config(REPO)
+    if rest[:1] == ["apply"]:
+        res = privacy_apply(REPO, config)
+        for line in res["added"]:
+            print(f"added to .gitignore: {line}")
+        for path in res["untracked"]:
+            print(f"no longer tracked (still on disk): {path}")
+        if not res["added"] and not res["untracked"]:
+            print("nothing to change")
+        else:
+            print("Nothing was committed: review with git status, then commit .gitignore yourself.")
+        print_privacy(res["privacy"])
+    elif not rest:
+        print_privacy(privacy(REPO, config))
+    else:
+        die("privacy takes nothing or apply")
+
+
+def cli_serve(rest):
+    if rest:
+        m = set_machine(rest[0])
+        print(f"serve mode: {m['serve']} (saved in {MACHINE})")
+    else:
+        m = machine()
+    if m["serve"] == "self":
+        print("self: this device serves its own board on localhost only; phones are turned away.")
+    else:
+        print("connected: this device is the main host; your phone and other devices reach it over "
+              "your tailnet. " + ("The tailnet plugin is on." if m["tailnet"]
+                                  else "The tailnet plugin is off: turn it on with factory/plugins/tailnet on."))
+
+
+def cli_drive(rest):
+    if rest[:1] != ["connect"] or len(rest) > 2:
+        die("usage: factory/bin/settings drive connect [REMOTE]")
+    config, version = read_config(REPO)
+    b = config.get("backups") or {}
+    current = (b.get("rclone") or b.get("drive") or {}).get("remote", "gdrive")
+    remote = rest[1] if len(rest) == 2 else current
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", remote):
+        die("a remote name is letters, digits, - and _")
+    if not shutil.which("rclone"):
+        die("rclone isn't installed on this machine (sudo apt install rclone, or rclone.org/install)")
+    if remote != current:
+        config.setdefault("backups", {}).setdefault("rclone", {})["remote"] = remote
+        write_config(REPO, config, version)
+        print(f"backups.rclone.remote is now {remote}")
+    cmd = ["rclone", "config", "create", remote, "drive", "scope=drive.file"]
+    print("Running: " + " ".join(cmd) + "\n(drive.file: rclone sees only the files it makes)", flush=True)
+    os.execvp(cmd[0], cmd)
+
+
+def cli_backups(rest):
+    if rest[:1] != ["status"]:
+        die("usage: factory/bin/settings backups status")
+    config, _ = read_config(REPO)
+    info = backups_status(REPO, config)
+    print(f"job backups: {'on' if info['enabled'] else 'off'}, to {info['to']}")
+    if info.get("composio") is not None:
+        c = info["composio"]
+        key = key_state(c["key_env"])
+        print(f"composio key: {key['masked'] + ' (' + key['from'] + ')' if key['set'] else 'not saved (' + c['key_env'] + ')'}")
+        print(f"google drive: {'connected' if c['connected'] else 'not connected'}"
+              + (f" ({c['state']})" if c.get("state") else "") + (f"; {c['error']}" if c.get("error") else ""))
+        print(f"folder: {c['folder']}")
+    elif "remote" in info:
+        print(f"rclone: {'installed' if info['rclone'] else 'not installed'}; remote {info['remote']} "
+              f"{'connected' if info['connected'] else 'not set up (factory/bin/settings drive connect)'}")
+        print(f"folder: {info['folder']}")
+    else:
+        public = visibility(REPO, config)[0]
+        print(f"branch: {info['branch']}, push: {'yes' if info['push'] else 'no'}"
+              + ("  (blocked: this repo is public)" if public else ""))
+
+
+def cli_style(rest):
+    styles = load_styles()
+    config, version = read_config(REPO)
+    out = config.get("output") or {}
+    if rest:
+        if rest[0] not in styles:
+            die(f"no style called {rest[0]!r}; styles: {', '.join(styles)}")
+        config.setdefault("output", {})["style"] = rest[0]
+        write_config(REPO, config, version)
+        print(f"output.style is now {rest[0]}")
+        out = config["output"]
+    current = out.get("style") or "full"
+    for name, st in styles.items():
+        print(f"{'*' if name == current else ' '} {name:<11} {st.get('label', '')}: {st.get('blurb', '')}")
+    for r, name in (out.get("by_role") or {}).items():
+        print(f"  {r} writes in {name}")
+    print("Headings and machine-read lines never change; a style changes only the prose under them.")
+
+
+def cli_detect(rest):
+    url, add = None, []
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--ollama" and i + 1 < len(rest):
+            url, i = rest[i + 1], i + 2
+        elif rest[i] == "--add":
+            add, i = [a for a in rest[i + 1:] if not a.startswith("--")], len(rest)
+        else:
+            die("usage: factory/bin/settings detect [--ollama URL] [--add NAME...]")
+    try:
+        config, _ = read_config(REPO)
+    except (OSError, ValueError):
+        config = {}  # works in a bare clone too
+    rows = detect(config, url)
+    print("Software factory: what this machine has\n")
+    for r in rows:
+        mark = {"ready": "OK ", "login_unknown": "OK ", "not_logged_in": "!! ", "no_models": "!! "}.get(r["state"], "-- ")
+        n = len(r["models"])
+        models = f", {n} model{'s' if n != 1 else ''}" if r["state"] in {"ready", "login_unknown", "not_logged_in"} else ""
+        print(f"{mark} {LABELS.get(r['name'], r['name']):<12} {STATE_WORDS[r['state']]}{models}")
+        if r["kind"] == "ollama" and r.get("url"):
+            print(f"     {'':<12} at {r['url']}" + (": " + ", ".join(m.split(':', 1)[1] for m in r["models"][:6])
+                                                 if r["models"] else ""))
+        if r.get("fix"):
+            print(f"     {'':<12} next: {r['fix']}")
+        elif r.get("suggested_conf") and not r["already_configured"]:
+            print(f"     {'':<12} add it to this project: factory/bin/settings detect --add {r['name']}"
+                  + (f" --ollama {r['url']}" if r["kind"] == "ollama" and r.get("url") else ""))
+    ready = [LABELS.get(r["name"], r["name"]) for r in rows if r["state"] in {"ready", "login_unknown"}]
+    print("\nReady to use for roles: " + (", ".join(ready) if ready else "nothing yet; install one of the tools above"))
+    todo = [r for r in rows if r["state"] in {"not_logged_in", "no_models", "not_running"}]
+    if todo:
+        print("Fix these and run detect again: " + ", ".join(LABELS.get(r["name"], r["name"]) for r in todo))
+    print("No API keys are needed for any of these: each tool uses its own login.")
+    if add:
+        res = detect_add(REPO, add, url)
+        for n in res["added"]:
+            print(f"added providers.{n}: {json.dumps(res['providers'][n])}")
+        for sk in res["skipped"]:
+            print(f"skipped {sk['name']}: {sk['why']}")
+        for w in res["warnings"]:
+            print(f"warning: {w}")
+
+
+def cli_openrouter(rest):
+    config, _ = read_config(REPO)
+    found = openrouter_providers(config)
+    if not found:
+        die("no OpenRouter provider in config.json providers (see factory/config.multi-model.example.json)")
+    if rest[:1] == ["models"] and rest[1:] in ([], ["--refresh"]):
+        name, conf = found[0]
+        cat = openrouter_catalog(conf.get("base_url", ""), conf.get("api_key_env"), refresh=bool(rest[1:]))
+        for m in cat["models"]:
+            p = m["prices"]
+            cost = (f"${p['input']:g} in / ${p['output']:g} out per M" if "input" in p and "output" in p else "no price")
+            print(f"{name}:{m['id']:<50} {cost}" + (f", ctx {m['context_length']}" if m.get("context_length") else ""))
+        print(f"{len(cat['models'])} model(s), fetched {cat.get('fetched_at') or 'never'}"
+              + (" (cached)" if cat.get("cached") else "") + (f"; {cat['error']}" if cat.get("error") else ""))
+        if rest[1:]:
+            rest = ["prices"]
+        else:
+            return
+    if rest == ["prices"]:
+        res = sync_prices_and_save(REPO)
+        for r in res["written"]:
+            print(f"priced {r}: {json.dumps(res['prices'][r])}")
+        for r in res["manual"]:
+            print(f"kept   {r}: set by hand")
+        for r in res["missing"]:
+            print(f"--     {r}: not in OpenRouter's list (or no price)")
+        if not (res["written"] or res["manual"] or res["missing"]):
+            print("prices up to date" if any(models_used(config, n) for n, _ in found)
+                  else "no OpenRouter models in this project's roles")
+        return
+    die("usage: factory/bin/settings openrouter models [--refresh] | openrouter prices")
+
+
+def main(argv):
+    if not argv or argv[0] in {"-h", "--help", "help"}:
+        print(__doc__.strip())
+        return
+    cmd, rest = argv[0], argv[1:]
+    try:
+        if cmd == "show":
+            config, _ = read_config(REPO)
+            value = get_path(config, rest[0].split(".")) if rest else config
+            print(json.dumps(value, indent=2))
+        elif cmd == "set" and len(rest) == 2:
+            config, version = read_config(REPO)
+            set_path(config, rest[0].split("."), parse_value(rest[1]))
+            _, warnings = write_config(REPO, config, version)
+            print(f"set {rest[0]} in {config_path(REPO)}")
+            for w in warnings:
+                print(f"warning: {w}")
+        elif cmd == "check":
+            errors, warnings = validate(read_config(REPO)[0])
+            for e in errors:
+                print(f"error: {e}")
+            for w in warnings:
+                print(f"warning: {w}")
+            print("config.json looks right" if not errors else "")
+            sys.exit(1 if errors else 0)
+        elif cmd == "providers":
+            config, _ = read_config(REPO)
+            for name, conf in provider_list(config):
+                s = provider_status(name, conf, config)
+                print(f"{'ok ' if s['ready'] else '-- '}  {name:<12} {s['type']:<13} {s['detail']}")
+        elif cmd == "key" and rest[:1] == ["set"] and len(rest) == 2:
+            value = sys.stdin.readline() if not sys.stdin.isatty() else __import__("getpass").getpass(f"{rest[1]}: ")
+            set_secret(rest[1], value)
+            print(f"saved {rest[1]} in {SECRETS} ({mask(value.strip())})")
+        elif cmd == "key" and rest[:1] == ["remove"] and len(rest) == 2:
+            print(f"removed {rest[1]}" if remove_secret(rest[1]) else f"no saved {rest[1]}")
+        elif cmd == "key" and rest[:1] == ["list"]:
+            for k, v in sorted(load_secrets().items()):
+                print(f"{k:<28} {mask(v)}")
+        elif cmd == "login" and len(rest) == 1:
+            spec = {"claude": CLI_LOGINS["claude"]["login"], "codex": CLI_LOGINS["codex-cli"]["login"]}.get(rest[0])
+            if not spec:
+                die("login takes claude or codex")
+            os.execvp(spec[0], spec)
+        elif cmd == "detect":
+            cli_detect(rest)
+        elif cmd == "openrouter":
+            cli_openrouter(rest)
+        elif cmd == "privacy":
+            cli_privacy(rest)
+        elif cmd == "serve" and len(rest) <= 1:
+            cli_serve(rest)
+        elif cmd == "drive":
+            cli_drive(rest)
+        elif cmd == "backups":
+            cli_backups(rest)
+        elif cmd == "style" and len(rest) <= 1:
+            cli_style(rest)
+        else:
+            die(f"unknown command {' '.join(argv)!r}\n\n{__doc__.strip()}")
+    except (SettingsError, OSError, ValueError) as e:
+        die(str(e))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

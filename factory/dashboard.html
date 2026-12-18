@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14151b">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Factory">
 <title>Software Factory</title>
 <style>
   :root {
@@ -44,6 +50,29 @@
   }
   .status.error { color: var(--human); }
   .status.error .dot { background: var(--human); }
+  h1 .sub { font-weight: 400; color: var(--faint); font-size: 13px; margin-left: 10px; font-family: var(--mono); }
+
+  /* Projects (main board) */
+  .projects {
+    display: flex; gap: 6px; flex-wrap: wrap; padding: 14px 32px 0;
+    font-family: var(--mono); font-size: 11.5px;
+  }
+  .projects[hidden] { display: none; }
+  .proj-btn {
+    background: none; border: 1px solid var(--line); border-radius: 999px; cursor: pointer;
+    padding: 4px 11px; color: var(--muted); display: inline-flex; gap: 8px; align-items: baseline;
+    transition: color .15s, border-color .15s, background .15s;
+  }
+  .proj-btn:hover { color: var(--text); border-color: var(--muted); }
+  .proj-btn:focus-visible { outline: 2px solid var(--active); outline-offset: 2px; }
+  .proj-btn.on { color: var(--text); border-color: var(--muted); background: var(--card); }
+  .proj-btn .n { color: var(--faint); }
+  .proj-btn .live-n { color: var(--active); }
+  .proj-btn .human-n { color: var(--human); }
+  .proj-tag {
+    display: block; font-family: var(--mono); font-size: 10.5px; color: var(--faint);
+    margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .banner {
     margin: 12px 32px 0; padding: 10px 14px; border: 1px solid var(--human);
     border-radius: 8px; color: var(--human); font-family: var(--mono); font-size: 12px;
@@ -151,6 +180,7 @@
     display: grid; grid-template-rows: auto 1fr; transform: translateX(100%);
     transition: transform .25s ease;
   }
+  #overlay { position: relative; z-index: 10; }
   .open .scrim { opacity: 1; pointer-events: auto; }
   .open .drawer { transform: none; }
   .d-head { padding: 20px 24px 16px; border-bottom: 1px solid var(--line); position: relative; }
@@ -230,12 +260,240 @@
     display: flex; gap: 20px; flex-wrap: wrap;
   }
 
+
+  /* Project picker: hover (or tap) the project name to switch */
+  .head-left { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+  .head-right { display: flex; align-items: center; gap: 12px; }
+  .picker { position: relative; font-family: var(--mono); font-size: 12px; }
+  .picker[hidden] { display: none; }
+  .pick-btn {
+    background: none; border: 1px solid var(--line); border-radius: 999px; cursor: pointer;
+    padding: 3px 11px; color: var(--muted); display: inline-flex; gap: 8px; align-items: baseline;
+    transition: color .15s, border-color .15s;
+  }
+  .pick-btn:hover, .picker.open .pick-btn { color: var(--text); border-color: var(--muted); }
+  .pick-btn:focus-visible { outline: 2px solid var(--active); outline-offset: 2px; }
+  .pick-btn .caret { color: var(--faint); font-size: 10px; }
+  .pick-btn .human-n { color: var(--human); }
+  .pick-menu {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; min-width: 280px;
+    max-height: 60vh; overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px;
+    box-shadow: 0 16px 40px -16px rgba(0, 0, 0, .7);
+    opacity: 0; pointer-events: none; transform: translateY(-4px); transition: opacity .15s, transform .15s;
+  }
+  .picker.open .pick-menu { opacity: 1; pointer-events: auto; transform: none; }
+  .picker::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 8px; }
+  .pick-item {
+    display: flex; width: 100%; gap: 10px; align-items: baseline; background: none; border: 0;
+    border-radius: 6px; padding: 7px 9px; cursor: pointer; color: var(--muted); text-align: left;
+    font-family: var(--mono); font-size: 12px;
+  }
+  .pick-item:hover, .pick-item:focus-visible { background: var(--card); color: var(--text); outline: none; }
+  .pick-item.on { background: var(--card-hover); color: var(--text); }
+  .pick-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick-item .n { color: var(--faint); } .pick-item .live-n { color: var(--active); } .pick-item .human-n { color: var(--human); }
+  .gear {
+    background: none; border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+    padding: 3px 10px; color: var(--muted); font-family: var(--mono); font-size: 11.5px;
+  }
+  .gear:hover { color: var(--text); border-color: var(--muted); }
+  .gear[hidden] { display: none; }
+
+  /* Buttons and fields shared by the settings window and the answer bar */
+  .btn {
+    background: none; border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+    padding: 6px 12px; color: var(--muted); font-family: var(--mono); font-size: 12px; min-height: 32px;
+  }
+  .btn:hover { color: var(--text); border-color: var(--muted); }
+  .btn:focus-visible, .inp:focus-visible, .sel:focus-visible { outline: 2px solid var(--active); outline-offset: 1px; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.primary { color: var(--bg); background: var(--active); border-color: var(--active); font-weight: 600; }
+  .btn.good { color: var(--pass); border-color: color-mix(in srgb, var(--pass) 45%, var(--line)); }
+  .btn.good.solid { color: var(--bg); background: var(--pass); border-color: var(--pass); font-weight: 600; }
+  .btn.bad { color: var(--human); border-color: color-mix(in srgb, var(--human) 45%, var(--line)); }
+  .btn.bad.solid { color: var(--bg); background: var(--human); border-color: var(--human); font-weight: 600; }
+  .btn.on { color: var(--text); border-color: var(--muted); background: var(--card-hover); }
+  .inp, .sel {
+    background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text);
+    font-family: var(--mono); font-size: 12px; padding: 6px 8px; max-width: 100%;
+  }
+  .inp { width: 100%; }
+  textarea.inp { min-height: 72px; resize: vertical; line-height: 1.5; font-family: inherit; font-size: 13px; }
+  .sel { cursor: pointer; }
+  input[type=checkbox] { accent-color: var(--active); width: 16px; height: 16px; }
+
+  /* Answering a job that waits on you (in the job drawer) */
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .acts[hidden] { display: none; }
+  .act-panel { margin-top: 10px; display: grid; gap: 8px; max-width: 640px; }
+  .act-panel[hidden] { display: none; }
+  .act-panel .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .act-panel p { margin: 0; font-size: 13px; color: var(--muted); }
+  .act-msg { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .act-msg.good { color: var(--pass); } .act-msg.bad { color: var(--human); }
+
+  /* Settings window */
+  .sheet-wrap { position: fixed; inset: 0; z-index: 20; display: none; }
+  .sheet-wrap.on { display: block; }
+  .sheet-wrap .scrim { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: min(900px, calc(100vw - 32px)); height: min(780px, calc(100vh - 48px));
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    display: grid; grid-template-rows: auto auto 1fr auto; overflow: hidden;
+  }
+  .s-head { display: flex; align-items: center; gap: 12px; padding: 18px 20px 12px; position: relative; flex-wrap: wrap; }
+  .s-head h3 { margin: 0; font-size: 16px; font-weight: 600; }
+  .s-head .close { position: static; margin-left: auto; }
+  .s-head .file-path { flex-basis: 100%; font-family: var(--mono); font-size: 11px; color: var(--faint); overflow-wrap: anywhere; }
+  .s-tabs { display: flex; gap: 2px; overflow-x: auto; padding: 0 12px; border-bottom: 1px solid var(--line); scrollbar-width: none; }
+  .s-tabs::-webkit-scrollbar { display: none; }
+  .s-tabs .role-btn { flex: 0 0 auto; padding: 8px 10px 10px; min-height: 40px; }
+  .s-body { overflow-y: auto; padding: 8px 20px 28px; min-height: 0; }
+  .s-foot {
+    border-top: 1px solid var(--line); padding: 12px 20px; display: flex; align-items: center; gap: 10px;
+    font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+  }
+  .s-foot .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .msg.bad { color: var(--human); } .msg.good { color: var(--pass); } .msg.warn { color: var(--changes); }
+  .s-group {
+    font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint);
+    margin: 20px 0 4px;
+  }
+  .s-note { color: var(--faint); font-size: 12px; margin: 12px 0 0; }
+  .srow {
+    display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 12px; align-items: center;
+    padding: 9px 0; border-bottom: 1px solid var(--line);
+  }
+  .srow .lbl { font-family: var(--mono); font-size: 12.5px; min-width: 0; overflow-wrap: anywhere; }
+  .srow .lbl small { display: block; color: var(--faint); font-size: 10.5px; }
+  .chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+  .chain .then { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+  .fb {
+    display: inline-flex; gap: 4px; align-items: center; font-family: var(--mono); font-size: 11px;
+    color: var(--muted); border: 1px dashed var(--faint); border-radius: 4px; padding: 2px 4px 2px 7px;
+  }
+  .fb button { background: none; border: 0; color: var(--faint); cursor: pointer; padding: 0 3px; font-size: 13px; }
+  .fb button:hover { color: var(--human); }
+  .pcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
+  .pcard .top { display: flex; align-items: center; gap: 8px; }
+  .pcard .top b { font-size: 13px; font-weight: 600; }
+  .pcard .top .num { margin-left: auto; }
+  .pcard .detail { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin: 4px 0 0; overflow-wrap: anywhere; }
+  .pcard .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .pcard .row .inp { flex: 1 1 220px; width: auto; }
+  .pcard pre {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
+    max-height: 180px; overflow: auto; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; margin: 10px 0 0;
+  }
+  .pcard details { margin-top: 10px; }
+  .pcard summary { cursor: pointer; font-family: var(--mono); font-size: 11.5px; color: var(--faint); }
+  .models { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .models span { font-family: var(--mono); font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
+  .form .srow { grid-template-columns: 220px minmax(0, 1fr); }
+  .form .nest { padding-left: 14px; border-left: 1px solid var(--line); margin-left: 2px; }
+  .json-edit { width: 100%; min-height: 420px; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+  /* Project, Output and Machine tabs */
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+  .dot.good { background: var(--pass); } .dot.warn { background: var(--changes); } .dot.stop { background: var(--human); }
+  .tablewrap { overflow-x: auto; margin-top: 8px; }
+  .ptable { width: 100%; border-collapse: collapse; }
+  .ptable th {
+    text-align: left; font-weight: 500; color: var(--faint); font-size: 10px; text-transform: uppercase;
+    letter-spacing: .06em; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  .ptable td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; font-family: var(--mono); font-size: 11.5px; }
+  .ptable td.why { font-family: inherit; color: var(--muted); font-size: 12px; }
+  .ptable .yes { color: var(--pass); } .ptable .no { color: var(--human); }
+  .badge { display: inline-block; font-family: var(--mono); font-size: 10px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--faint); margin-left: 6px; vertical-align: 1px; }
+  .badge.warn { color: var(--changes); border-color: color-mix(in srgb, var(--changes) 45%, var(--line)); }
+  .badge.good { color: var(--pass); border-color: color-mix(in srgb, var(--pass) 45%, var(--line)); }
+  .detect { border: 1px solid var(--line); border-radius: 10px; padding: 4px 14px 12px; margin: 12px 0 4px; }
+  .detect h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 2px; text-transform: uppercase; letter-spacing: .04em; }
+  .drow { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .drow:last-of-type { border-bottom: 0; }
+  .drow b { font-size: 13px; font-weight: 600; min-width: 74px; }
+  .drow .num { margin-left: auto; }
+  .drow .detail { flex-basis: 100%; font-family: var(--mono); font-size: 11px; color: var(--faint); overflow-wrap: anywhere; }
+  .drow .hint { flex-basis: 100%; font-size: 12px; color: var(--changes); }
+  .badge.good { color: var(--pass); border-color: color-mix(in srgb, var(--pass) 45%, var(--line)); }
+  .badge.bad { color: var(--human); border-color: color-mix(in srgb, var(--human) 45%, var(--line)); }
+  .pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; margin-top: 10px; }
+  .pick-grid.two { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  .pick-card {
+    text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+    cursor: pointer; color: var(--text); display: grid; gap: 4px; font: inherit; align-content: start;
+  }
+  .pick-card:hover { border-color: var(--muted); }
+  .pick-card b { font-size: 13px; font-weight: 600; }
+  .pick-card span { font-size: 12px; color: var(--muted); line-height: 1.45; }
+  .pick-card small { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+  .pick-card.on { border-color: var(--active); box-shadow: inset 0 0 0 1px var(--active); }
+  .pick-card:focus-visible { outline: 2px solid var(--active); outline-offset: 1px; }
+  .sub-card { border-top: 1px dashed var(--line); margin-top: 10px; padding-top: 10px; }
+  .s-body .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .s-body .row .inp { flex: 1 1 220px; width: auto; }
+  .s-body .detail { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+  .dim { opacity: .55; }
+
   @media (max-width: 1100px) {
     .board { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 28px; }
     .col-head::after { display: none; }
   }
+  /* Roles strip: the phone layout shows one factory role at a time */
+  .roles[hidden] { display: none; }
+  .roles {
+    position: sticky; top: 0; z-index: 2; display: flex; gap: 2px; overflow-x: auto;
+    padding: 6px 8px 0; background: var(--bg); border-bottom: 1px solid var(--line);
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  }
+  .roles::-webkit-scrollbar { display: none; }
+  .role-btn {
+    flex: 1 0 auto; justify-content: center; background: none; border: 0;
+    border-bottom: 2px solid transparent; cursor: pointer;
+    padding: 8px 5px 10px; color: var(--muted); font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 4px; min-height: 44px;
+  }
+  .role-btn .n { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+  .role-btn .pulse { width: 6px; height: 6px; }
+  .role-btn.on { color: var(--text); border-bottom-color: var(--text); }
+  .role-btn.on .n { color: var(--muted); }
+  .role-btn.human { color: var(--human); }
+  .role-btn.human .n { color: var(--human); }
+  .role-btn.human.on { border-bottom-color: var(--human); }
+  .role-btn:focus-visible { outline: 2px solid var(--active); outline-offset: -2px; }
+  .viewer { color: var(--faint); }
+
   @media (max-width: 640px) {
-    header { padding: 20px 16px 4px; }
+    header {
+      padding: calc(14px + env(safe-area-inset-top)) 16px 4px; align-items: center;
+      flex-wrap: nowrap;
+    }
+    h1 { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    h1 .sub { margin-left: 8px; }
+    .status { font-size: 11px; white-space: nowrap; flex: none; }
+    .status .where, .viewer { display: none; }
+    .projects {
+      padding: 10px 16px 2px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    }
+    .projects::-webkit-scrollbar { display: none; }
+    .proj-btn { flex: none; min-height: 34px; align-items: center; }
+    .board.mobile { padding-top: 14px; }
+    .board.mobile .col:not(.sel) { display: none; }
+    .board.mobile .col-head h2 { display: none; }
+    .board.mobile .col-head { margin-bottom: 10px; padding-bottom: 8px; }
+    .card { padding: 14px 14px 12px; border-radius: 12px; }
+    .card:hover { transform: none; }
+    .feature { font-size: 14px; }
+    .links { font-size: 12px; gap: 14px; }
+    .links a { padding: 4px 0; }
+    .chip { padding: 3px 0; font-size: 10.5px; }
+    footer .cli { display: none; }
+    footer { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+    .drawer { padding-top: env(safe-area-inset-top); }
+    .d-head .num { display: block; padding-right: 48px; }
+    .close { width: 40px; height: 40px; top: calc(12px + env(safe-area-inset-top)); }
     .banner { margin: 12px 16px 0; }
     .board { grid-template-columns: 1fr; padding: 16px 16px 32px; }
     footer { padding: 0 16px 24px; }
@@ -249,20 +507,36 @@
     .file { width: auto; white-space: nowrap; }
     .file .rn { display: inline; white-space: pre; }
     .doc { padding: 18px 16px 48px; }
+    .head-right { gap: 8px; }
+    .gear { display: none; }
+    .pick-menu { position: fixed; left: 12px; right: 12px; top: auto; min-width: 0; }
+    .sheet { inset: 0; top: 0; left: 0; transform: none; width: 100%; height: 100%; border-radius: 0; border: 0; padding-top: env(safe-area-inset-top); }
+    .srow, .form .srow { grid-template-columns: 1fr; gap: 6px; }
+    .acts .btn { flex: 1 1 0; min-height: 40px; }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1>Software factory</h1>
-  <div class="status" id="status">connecting…</div>
+  <div class="head-left">
+    <h1>Software factory<span class="sub" id="sub"></span></h1>
+    <div class="picker" id="picker" hidden>
+      <button class="pick-btn" id="pick-btn" aria-haspopup="true" aria-expanded="false"></button>
+      <div class="pick-menu" id="pick-menu" role="menu" aria-label="Projects"></div>
+    </div>
+  </div>
+  <div class="head-right">
+    <div class="status" id="status">connecting…</div>
+    <button class="gear" id="gear" hidden title="Settings: models, providers, config">Settings</button>
+  </div>
 </header>
 <div id="banner"></div>
+<nav class="roles" id="roles" aria-label="Factory roles" hidden></nav>
 <main class="board" id="board"></main>
 <footer>
-  <span>/factory run</span>
-  <span>/factory run &lt;n&gt;</span>
-  <span>/factory &lt;anything&gt;</span>
+  <span class="cli">/factory run</span>
+  <span class="cli">/factory run &lt;n&gt;</span>
+  <span class="cli">/factory &lt;anything&gt;</span>
   <span id="totals"></span>
 </footer>
 
@@ -273,6 +547,8 @@
       <div class="num" id="d-num"></div>
       <h3 id="d-title"></h3>
       <div class="links" id="d-links"></div>
+      <div class="acts" id="d-acts" hidden></div>
+      <div class="act-panel" id="d-act-panel" hidden></div>
       <button class="close" data-close aria-label="Close">×</button>
     </div>
     <div class="d-body">
@@ -282,16 +558,37 @@
   </aside>
 </div>
 
+
+<div class="sheet-wrap" id="settings">
+  <div class="scrim" data-sclose></div>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="s-title">
+    <div class="s-head">
+      <h3 id="s-title">Settings</h3>
+      <select class="sel" id="s-project" aria-label="Project"></select>
+      <button class="close" data-sclose aria-label="Close">×</button>
+      <div class="file-path" id="s-file"></div>
+    </div>
+    <nav class="s-tabs" id="s-tabs" aria-label="Settings sections"></nav>
+    <div class="s-body" id="s-body"></div>
+    <div class="s-foot">
+      <span class="msg" id="s-msg"></span>
+      <button class="btn" id="s-revert" disabled>Undo changes</button>
+      <button class="btn primary" id="s-save" disabled>Save</button>
+    </div>
+  </section>
+</div>
+
 <script>
 const POLL_MS = 2000
+// One column per factory role. On a phone the roles become tabs (key and short).
 const COLUMNS = [
-  { label: 'Intake', who: 'intake · routed', stages: ['intake', 'needs-info'] },
-  { label: 'Spec', who: 'spec-writer · routed', stages: ['spec'] },
-  { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
-  { label: 'Review', who: 'routed reviewers', stages: ['review'] },
-  { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
-  { label: 'Needs human', who: 'you', stages: ['needs-human'], cls: 'human' },
-  { label: 'Done', who: 'merged · rejected', stages: ['merged', 'rejected'], cls: 'merged-col' },
+  { key: 'intake', label: 'Intake', short: 'Intake', who: 'intake · routed', stages: ['intake', 'needs-info'] },
+  { key: 'spec', label: 'Spec', short: 'Spec', who: 'spec-writer · routed', stages: ['spec'] },
+  { key: 'build', label: 'Build', short: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
+  { key: 'review', label: 'Review', short: 'Review', who: 'routed reviewers', stages: ['review'] },
+  { key: 'approve', label: 'Approve', short: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
+  { key: 'you', label: 'Needs human', short: 'You', who: 'you', stages: ['needs-human'], cls: 'human' },
+  { key: 'done', label: 'Done', short: 'Done', who: 'merged · rejected', stages: ['merged', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
 const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merging'])
@@ -301,7 +598,14 @@ const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
-let jobs = []
+let jobs = []        // every job; on the main board each has its project
+let projects = null  // null: a project's own board (served from its factory/ folder)
+let loadProblems = []
+const hashParam = (k) => decodeURIComponent((location.hash.match(new RegExp(`${k}=([^&]+)`)) || [])[1] || '')
+let filter = hashParam('project')
+let role = hashParam('role') || null // the phone layout's tab; null: follow the work
+let viewer = null                     // the Tailscale user, on the phone view
+const narrow = matchMedia('(max-width: 640px)')
 let lastRender = ''
 const roundCache = new Map() // "<job>/<n>" -> verdicts of a finished round
 let openJobId = null
@@ -328,9 +632,9 @@ function verdictOf(line) {
 
 // A round's verdicts come from its files: the gate first, then each routed reviewer.
 async function roundVerdicts(job, n) {
-  const key = `${job.id}/${n}`
+  const key = `${job.key}/${n}`
   if (roundCache.has(key)) return roundCache.get(key)
-  const dir = `jobs/${job.id}/round-${n}/`
+  const dir = `${job.base}jobs/${job.id}/round-${n}/`
   const v = { gate: verdictOf(await fetchFirst(dir + 'checks.md')), reviews: {} }
   if (v.gate === 'PASS') {
     await Promise.all(Object.keys(job.agents?.reviewers || {}).map(async (r) => {
@@ -395,7 +699,8 @@ function card(job, rounds) {
   ].join('')
   return `
     <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${done ? 'done' : ''} ${job.stage}"
-             data-job="${esc(job.id)}" tabindex="0">
+             data-job="${esc(job.key)}" tabindex="0">
+      ${showProject() ? `<span class="proj-tag">${esc(job.project)}</span>` : ''}
       <div class="card-top">
         ${live ? '<span class="pulse" aria-label="running"></span>' : ''}
         <span class="num">${esc(num)} · ${esc(slug.join('-'))}</span>
@@ -405,22 +710,108 @@ function card(job, rounds) {
       <div class="links">${links(job)}</div>
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
-      ${human ? `<div class="hint">${job.pr ? `merge PR #${job.pr} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;</div>` : ''}
+      ${human ? `<div class="hint">${SESSION?.actions ? `Tap to accept${job.pr ? ` PR #${job.pr}` : ''}, reject or reply` : `${job.pr ? `${link(job.pr_url, `merge PR #${job.pr}`)} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;`}</div>` : ''}
     </article>`
 }
 
+// On the main board with more than one project: tag cards and offer a filter.
+const showProject = () => projects !== null && projects.length > 1 && !filter
+
+function visible() {
+  return filter ? jobs.filter((j) => j.project === filter) : jobs
+}
+
+function money(n) { return `$${n.toFixed(2)}` }
+
+function renderProjects() {
+  const picker = $('picker')
+  if (projects === null || projects.length < 2) { picker.hidden = true; return }
+  if (filter && !projects.some((p) => p.name === filter)) filter = ''
+  const counts = (list) => {
+    const live = list.filter((j) => LIVE.has(j.stage)).length
+    const human = list.filter((j) => j.stage === 'needs-human').length
+    const cost = list.reduce((sum, j) => sum + Number(j.cost_usd || 0), 0)
+    return `<span class="n">${list.length}</span>${
+      live ? `<span class="live-n" title="running">● ${live}</span>` : ''}${
+      human ? `<span class="human-n" title="needs you">! ${human}</span>` : ''}<span class="n">${money(cost)}</span>`
+  }
+  const item = (name, label, list) => `<button class="pick-item ${filter === name ? 'on' : ''}" role="menuitemradio"
+    aria-checked="${filter === name}" data-project="${esc(name)}"><span class="name">${esc(label)}</span>${counts(list)}</button>`
+  const menu = item('', 'All projects', jobs) +
+    projects.map((p) => item(p.name, p.name, jobs.filter((j) => j.project === p.name))).join('')
+  if ($('pick-menu').innerHTML !== menu) $('pick-menu').innerHTML = menu
+  const human = jobs.filter((j) => j.stage === 'needs-human' && (!filter || j.project === filter)).length
+  const btn = `${esc(filter || 'All projects')}${human ? ` <span class="human-n">! ${human}</span>` : ''} <span class="caret">▾</span>`
+  if ($('pick-btn').innerHTML !== btn) $('pick-btn').innerHTML = btn
+  picker.hidden = false
+}
+
+// Hover opens the picker on a desktop; a tap or a click opens it anywhere.
+const hoverable = matchMedia('(hover: hover)')
+let pickTimer = null
+function setPicker(open) {
+  clearTimeout(pickTimer)
+  $('picker').classList.toggle('open', open)
+  $('pick-btn').setAttribute('aria-expanded', String(open))
+}
+$('picker').addEventListener('mouseenter', () => { if (hoverable.matches) setPicker(true) })
+$('picker').addEventListener('mouseleave', () => {
+  if (hoverable.matches) pickTimer = setTimeout(() => setPicker(false), 180)
+})
+$('pick-btn').addEventListener('click', (e) => {
+  e.stopPropagation()
+  setPicker(!$('picker').classList.contains('open'))
+  if ($('picker').classList.contains('open')) $('pick-menu').querySelector('.on, .pick-item')?.focus()
+})
+$('pick-menu').addEventListener('keydown', (e) => {
+  const items = [...$('pick-menu').querySelectorAll('.pick-item')]
+  const i = items.indexOf(document.activeElement)
+  if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length]?.focus() }
+  if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus() }
+})
+
+// The phone's tab: the one you picked, else where the work is: jobs waiting on
+// you, then the newest running job's role, then done.
+function currentRole(cards, list) {
+  if (role && COLUMNS.some((c) => c.key === role)) return role
+  const col = (stage) => COLUMNS.find((c) => c.stages.includes(stage))
+  if (list.some((j) => j.stage === 'needs-human')) return 'you'
+  const live = list.filter((j) => LIVE.has(j.stage)).pop()
+  if (live) return col(live.stage).key
+  return COLUMNS.find((c) => cards.get(c).length)?.key || 'intake'
+}
+
+function renderRoles(cards, list, sel) {
+  const nav = $('roles')
+  if (!narrow.matches) { nav.hidden = true; return }
+  const html = COLUMNS.map((c) => {
+    const n = cards.get(c).length
+    const live = list.some((j) => c.stages.includes(j.stage) && LIVE.has(j.stage))
+    const human = c.key === 'you' && n > 0
+    return `<button class="role-btn ${c.key === sel ? 'on' : ''} ${human ? 'human' : ''}" data-role="${c.key}"
+      aria-pressed="${c.key === sel}">${live ? '<span class="pulse" aria-label="running"></span>' : ''}${esc(c.short)}<span class="n">${n || ''}</span></button>`
+  }).join('')
+  if (nav.innerHTML !== html) nav.innerHTML = html
+  nav.hidden = false
+}
+
 async function render() {
-  const problems = []
+  const problems = [...loadProblems]
   const cards = new Map(COLUMNS.map((c) => [c, []]))
-  for (const job of jobs) {
-    if (!STAGES.has(job.stage)) { problems.push(`Job ${job.id} has unknown stage "${job.stage}"`); continue }
+  renderProjects()
+  for (const job of visible()) {
+    const where = projects !== null && projects.length > 1 ? `${job.project}: ` : ''
+    if (!STAGES.has(job.stage)) { problems.push(`${where}Job ${job.id} has unknown stage "${job.stage}"`); continue }
     const rounds = []
     for (let n = 1; n <= job.round; n++) rounds.push(roundRow(job, n, await roundVerdicts(job, n)))
     cards.get(COLUMNS.find((c) => c.stages.includes(job.stage))).push(card(job, rounds))
   }
+  const sel = currentRole(cards, visible())
+  renderRoles(cards, visible(), sel)
+  $('board').classList.toggle('mobile', narrow.matches)
   // Newest first within a column.
   const html = COLUMNS.map((c) => `
-    <section class="col ${c.cls || ''}">
+    <section class="col ${c.cls || ''} ${narrow.matches && c.key === sel ? 'sel' : ''}">
       <div class="col-head">
         <h2>${c.label}</h2><span class="who">${c.who}</span>
         <span class="count">${cards.get(c).length || ''}</span>
@@ -433,40 +824,79 @@ async function render() {
     $('board').innerHTML = html
     $('banner').innerHTML = banner
   }
-  const running = jobs.filter((j) => LIVE.has(j.stage)).length
-  const cost = jobs.reduce((sum, j) => sum + Number(j.cost_usd), 0)
+  const shown = visible()
+  const running = shown.filter((j) => LIVE.has(j.stage)).length
+  const cost = shown.reduce((sum, j) => sum + Number(j.cost_usd || 0), 0)
   const by = {}
-  for (const j of jobs) for (const [k, v] of Object.entries(j.cost_by_provider || {})) by[k] = (by[k] || 0) + Number(v)
+  for (const j of shown) for (const [k, v] of Object.entries(j.cost_by_provider || {})) by[k] = (by[k] || 0) + Number(v)
   const split = Object.entries(by).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
     .map(([k, v]) => `${k} $${v.toFixed(2)}`).join(', ')
-  $('totals').textContent = `${running} running · $${cost.toFixed(2)} API-equivalent${split ? ` (${split})` : ''}`
+  $('sub').textContent = projects === null ? '' : projects.length === 1 ? projects[0].name : ''
+  const scope = filter ? `${filter}: ` : projects !== null && projects.length > 1 ? 'all projects: ' : ''
+  $('totals').textContent = `${scope}${running} running · $${cost.toFixed(2)} API-equivalent${split ? ` (${split})` : ''}`
 }
 
 async function poll() {
   const status = $('status')
   try {
+    projects = await loadProjects()
     jobs = await loadJobs()
     await render()
     if (openJobId) await refreshDrawer()
     status.className = 'status'
-    status.innerHTML = `<span class="dot"></span>jobs/ · ${new Date().toLocaleTimeString()}`
+    const where = projects === null ? 'jobs/' : `${projects.length} project${projects.length === 1 ? '' : 's'}`
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    status.innerHTML = `<span class="dot"></span><span class="where">${esc(where)} · </span>${time}${
+      viewer ? `<span class="viewer"> · ${esc(viewer.name || viewer.login)} via Tailscale</span>` : ''}`
   } catch (err) {
     status.className = 'status error'
     status.innerHTML = `<span class="dot"></span>${esc(err.message)}`
   }
 }
 
+// factory/bin/board serves projects.json: every project on this machine with the
+// factory, each with its jobs under <base>jobs/. Without it (python -m http.server
+// in a project's factory/ folder) this is that project's own board.
+async function loadProjects() {
+  let res
+  try { res = await fetch('projects.json', { cache: 'no-store' }) } catch { return null }
+  if (!res.ok) return null
+  try {
+    const data = await res.json()
+    viewer = data.viewer || null
+    return data.projects
+  } catch { return null }
+}
+
 // factory/bin/job writes each jobs/<id>/job.json.
-async function loadJobs() {
+async function loadProjectJobs(base, project) {
   let listing
-  try { listing = await fetchText('jobs/') } catch { return [] }
+  try { listing = await fetchText(`${base}jobs/`) } catch { return [] }
   const doc = new DOMParser().parseFromString(listing, 'text/html')
   const ids = [...doc.querySelectorAll('a')]
     .map((a) => decodeURIComponent(a.getAttribute('href')))
     .filter((h) => h.endsWith('/'))
     .map((h) => h.slice(0, -1))
     .sort()
-  return Promise.all(ids.map(async (id) => JSON.parse(await fetchText(`jobs/${id}/job.json`))))
+  const jobs = await Promise.all(ids.map(async (id) => {
+    try { return JSON.parse(await fetchText(`${base}jobs/${id}/job.json`)) } catch { return null }
+  }))
+  return jobs.filter(Boolean).map((j) => ({
+    ...j, project, base, key: project ? `${project}/${j.id}` : j.id,
+  }))
+}
+
+async function loadJobs() {
+  loadProblems = []
+  if (projects === null) return loadProjectJobs('', null)
+  const lists = await Promise.all(projects.map(async (p) => {
+    try { return await loadProjectJobs(p.base, p.name) } catch (err) {
+      loadProblems.push(`${p.name}: ${err.message}`)
+      return []
+    }
+  }))
+  // Oldest first, so each column shows the newest on top.
+  return lists.flat().sort((a, b) => String(a.started || '').localeCompare(String(b.started || '')))
 }
 
 // ---- Drawer --------------------------------------------------------------
@@ -483,7 +913,7 @@ async function listFiles(dir) {
   return out
 }
 
-const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md']
+const ORDER = ['issue.md', 'intake.md', 'memory.md', 'spec.md', 'build.md', 'decision.md', 'accept.md', 'rejection.md']
 const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
 
 function fileRank(path) {
@@ -510,14 +940,15 @@ function tone(first) {
 const firstLines = new Map()
 
 async function refreshDrawer() {
-  const job = jobs.find((j) => j.id === openJobId)
+  const job = jobs.find((j) => j.key === openJobId)
   if (!job) return
   const split = byProvider(job)
-  $('d-num').textContent = `${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · $${Number(job.cost_usd).toFixed(2)}${split ? ` (${split})` : ''} · ${elapsed(job)}`
+  $('d-num').textContent = `${job.project ? `${job.project} · ` : ''}${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · $${Number(job.cost_usd).toFixed(2)}${split ? ` (${split})` : ''} · ${elapsed(job)}`
   $('d-title').textContent = job.title
   $('d-links').innerHTML = links(job)
+  renderActs(job)
 
-  const base = `jobs/${job.id}/`
+  const base = `${job.base}jobs/${job.id}/`
   const files = sortFiles(await listFiles(base))
   if (!openPath || !files.includes(openPath)) openPath = files[0] || null
 
@@ -552,6 +983,7 @@ async function refreshDrawer() {
 
 async function openDrawer(id) {
   openJobId = id
+  actsKey = null
   openPath = null
   openText = undefined
   document.body.classList.add('open')
@@ -567,8 +999,37 @@ function closeDrawer() {
   document.body.classList.remove('open')
 }
 
+function writeHash() {
+  const parts = []
+  if (filter) parts.push(`project=${encodeURIComponent(filter)}`)
+  if (role) parts.push(`role=${encodeURIComponent(role)}`)
+  history.replaceState(null, '', parts.length ? `#${parts.join('&')}` : location.pathname + location.search)
+}
+
+function setFilter(name) {
+  filter = name
+  writeHash()
+  lastRender = ''
+  render()
+}
+
+function setRole(key) {
+  role = key
+  writeHash()
+  lastRender = ''
+  render()
+  window.scrollTo({ top: 0 })
+}
+
 document.addEventListener('click', (e) => {
   if (e.target.closest('a')) return
+  const projEl = e.target.closest('[data-project]')
+  if (projEl) { setPicker(false); return setFilter(projEl.dataset.project) }
+  if (!e.target.closest('#picker')) setPicker(false)
+  if (e.target.closest('#settings')) return
+  if (e.target.closest('#d-acts, #d-act-panel')) return
+  const roleEl = e.target.closest('[data-role]')
+  if (roleEl) return setRole(roleEl.dataset.role)
   const cardEl = e.target.closest('[data-job]')
   if (cardEl) return openDrawer(cardEl.dataset.job)
   const fileEl = e.target.closest('[data-file]')
@@ -581,7 +1042,12 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('[data-close]')) closeDrawer()
 })
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') return closeDrawer()
+  if (e.key === 'Escape') {
+    if ($('picker').classList.contains('open')) { setPicker(false); return $('pick-btn').focus() }
+    if ($('settings').classList.contains('on')) return closeSettings()
+    return closeDrawer()
+  }
+  if (e.target.closest?.('#settings, #d-act-panel')) return
   const cardEl = e.target.closest?.('[data-job]')
   if (cardEl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrawer(cardEl.dataset.job) }
 })
@@ -684,8 +1150,934 @@ function markdown(src) {
   return html
 }
 
-poll()
-setInterval(poll, POLL_MS)
+// ---- Session: what this page may do ----------------------------------------
+// The board says whether this page may open settings (only on this machine) and
+// answer jobs (this machine, or a phone user allowed by name). A project's own
+// board (python -m http.server) has neither.
+let SESSION = null
+async function loadSession() {
+  try {
+    const res = await fetch('api/session', { cache: 'no-store' })
+    SESSION = res.ok ? await res.json() : null
+  } catch { SESSION = null }
+  $('gear').hidden = !SESSION?.settings
+  lastRender = ''
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? { cache: 'no-store' } : {
+    method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'X-Factory-Token': SESSION?.token || '' },
+    body: JSON.stringify(body),
+  })
+  let data = {}
+  try { data = await res.json() } catch {}
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+  return data
+}
+
+// ---- Answering a job that waits on you -------------------------------------
+// Accept merges the PR (after a confirm), Reject closes the job, Reply sends your
+// words to the agent: the builder's next round, or intake for a question.
+let actsKey = null
+let actMode = null
+let actDone = null // { key, text }: what the last answer did, kept while the card moves
+
+function renderActs(job) {
+  const waiting = job.stage === 'needs-human' || job.stage === 'needs-info'
+  const key = `${job.key}|${job.stage}|${job.pr}|${SESSION?.actions}`
+  if (key === actsKey) return
+  actsKey = key
+  actMode = null
+  const bar = $('d-acts'), panel = $('d-act-panel')
+  panel.hidden = true
+  panel.innerHTML = ''
+  if (actDone?.key === job.key) {
+    panel.innerHTML = `<p class="act-msg good">${esc(actDone.text)}</p>`
+    panel.hidden = false
+  }
+  if (!waiting || !SESSION?.actions) { bar.hidden = true; bar.innerHTML = ''; return }
+  const canAccept = job.stage === 'needs-human' && job.pr
+  bar.innerHTML = `
+    ${canAccept ? `<button class="btn good" data-act="accept">Accept</button>` : ''}
+    <button class="btn bad" data-act="reject">Reject</button>
+    <button class="btn" data-act="reply">${job.stage === 'needs-info' ? 'Answer' : 'Reply'}</button>`
+  bar.hidden = false
+}
+
+function showActPanel(job, mode) {
+  const panel = $('d-act-panel')
+  for (const b of $('d-acts').querySelectorAll('[data-act]')) b.classList.toggle('on', b.dataset.act === mode && actMode !== mode)
+  if (actMode === mode) { actMode = null; panel.hidden = true; return }
+  actMode = mode
+  if (mode === 'accept') {
+    panel.innerHTML = `
+      <p>Merge PR #${esc(job.pr)} as it is? The factory syncs it with the base branch, runs the gate once more, then merges. If either fails, the job comes back to you.</p>
+      <textarea class="inp" id="act-text" placeholder="A note for the record (optional)"></textarea>
+      <div class="row"><button class="btn good solid" data-go="accept">Merge PR #${esc(job.pr)}</button>
+        <button class="btn" data-go="cancel">Cancel</button><span class="act-msg" id="act-msg"></span></div>`
+  } else if (mode === 'reject') {
+    panel.innerHTML = `
+      <p>Reject this job? ${job.pr ? `PR #${esc(job.pr)} is closed and the` : 'The'} issue stays open without the factory label.</p>
+      <textarea class="inp" id="act-text" placeholder="Why (posted on the issue)"></textarea>
+      <div class="row"><button class="btn bad solid" data-go="reject">Reject job</button>
+        <button class="btn" data-go="cancel">Cancel</button><span class="act-msg" id="act-msg"></span></div>`
+  } else {
+    const who = job.stage === 'needs-info' ? 'Posted on the issue as your answer; intake reads it again.'
+      : 'Goes to the builder as feedback for its next round.'
+    panel.innerHTML = `
+      <p>${who}</p>
+      <textarea class="inp" id="act-text" placeholder="${job.stage === 'needs-info' ? 'Your answer' : 'What should change'}"></textarea>
+      <div class="row"><button class="btn primary" data-go="reply">Send</button>
+        <button class="btn" data-go="cancel">Cancel</button><span class="act-msg" id="act-msg"></span></div>`
+  }
+  panel.hidden = false
+  $('act-text')?.focus()
+}
+
+async function runAct(job, mode) {
+  const msg = $('act-msg')
+  const text = $('act-text')?.value || ''
+  if (mode === 'reply' && !text.trim()) { msg.className = 'act-msg bad'; msg.textContent = 'Write something to send first.'; return }
+  for (const b of $('d-act-panel').querySelectorAll('button')) b.disabled = true
+  msg.className = 'act-msg'
+  msg.textContent = 'Working…'
+  try {
+    const res = await api('api/act', { project: job.project || '', job: job.id, action: mode, text, confirm: mode === 'accept' })
+    msg.className = 'act-msg good'
+    msg.textContent = res.message
+    actDone = { key: job.key, text: res.message }
+    $('d-acts').hidden = true
+  } catch (err) {
+    msg.className = 'act-msg bad'
+    msg.textContent = err.message
+    for (const b of $('d-act-panel').querySelectorAll('button')) b.disabled = false
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const job = jobs.find((j) => j.key === openJobId)
+  if (!job) return
+  const a = e.target.closest('[data-act]')
+  if (a) return showActPanel(job, a.dataset.act)
+  const go = e.target.closest('[data-go]')
+  if (!go) return
+  if (go.dataset.go === 'cancel') { actMode = null; $('d-act-panel').hidden = true; for (const b of $('d-acts').querySelectorAll('.btn')) b.classList.remove('on'); return }
+  runAct(job, go.dataset.go)
+})
+
+// ---- Settings window ---------------------------------------------------------
+// One project's config.json at a time. Roles and Providers have their own tabs;
+// every other key is on Adaptive, Memory or General, and all of it is in JSON.
+const TABS = [
+  ['project', 'Project'], ['roles', 'Roles'], ['providers', 'Providers'], ['output', 'Output'],
+  ['adaptive', 'Adaptive'], ['memory', 'Memory'], ['machine', 'Machine'], ['general', 'General'], ['json', 'JSON'],
+]
+const OWN_TABS = new Set(['roles', 'routing', 'surface_reviewers', 'providers', 'adaptive', 'memory', 'repo', 'output', 'backups'])
+const S = { project: null, data: null, draft: null, tab: 'project', providers: null, logins: {}, saving: false,
+  privacy: null, privacyLive: false, backups: null, machine: null, cz: null,
+  detect: null, detecting: false, ollamaUrl: '', or: null, orBusy: false }
+const clone = (x) => JSON.parse(JSON.stringify(x))
+const dirty = () => S.data && JSON.stringify(S.draft) !== JSON.stringify(S.data.config)
+
+function getAt(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj) }
+function setAt(obj, path, value) {
+  let o = obj
+  for (const k of path.slice(0, -1)) { if (typeof o[k] !== 'object' || o[k] === null) o[k] = {}; o = o[k] }
+  o[path[path.length - 1]] = value
+}
+const chainOf = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? [v] : [])
+const normRef = (r) => (r.includes(':') ? r : `claude:${r}`)
+
+function sMsg(text, tone = '') { $('s-msg').className = `msg ${tone}`; $('s-msg').textContent = text }
+function sFoot() {
+  $('s-save').disabled = !dirty() || S.saving
+  $('s-revert').disabled = !dirty() || S.saving
+  if (dirty() && !$('s-msg').textContent) sMsg('Unsaved changes')
+}
+
+function projectNames() {
+  return projects === null ? [] : projects.map((p) => p.name)
+}
+
+async function openSettings(tab) {
+  if (!SESSION?.settings) return
+  const names = projectNames()
+  if (!names.length) return
+  S.project = S.project && names.includes(S.project) ? S.project : (filter && names.includes(filter) ? filter : names[0])
+  S.tab = tab || S.tab
+  $('s-project').innerHTML = names.map((n) => `<option ${n === S.project ? 'selected' : ''}>${esc(n)}</option>`).join('')
+  $('settings').classList.add('on')
+  document.body.style.overflow = 'hidden'
+  await loadSettings()
+}
+
+function closeSettings() {
+  if (dirty() && !confirm(`Close without saving your changes to ${S.project}?`)) return
+  $('settings').classList.remove('on')
+  document.body.style.overflow = ''
+}
+
+async function loadSettings() {
+  sMsg('Loading…')
+  try {
+    S.data = await api(`api/settings?project=${encodeURIComponent(S.project)}`)
+    S.draft = clone(S.data.config)
+    $('s-file').textContent = S.data.file
+    sMsg(S.data.errors.length ? S.data.errors.join(' · ') : '', S.data.errors.length ? 'bad' : '')
+  } catch (err) { S.data = null; sMsg(err.message, 'bad') }
+  S.providers = null
+  S.privacy = S.data?.privacy || null
+  S.privacyLive = false
+  S.machine = S.data?.machine || null
+  S.backups = null
+  S.detect = null
+  S.or = null
+  if (S.data && !S.data.privacy && ['project', 'output', 'machine'].includes(S.tab)) S.tab = 'roles' // an older board
+  renderSettings()
+  loadProviders(false).then(() => loadProviders(true))
+  if (S.data?.privacy) { loadPrivacy(); loadBackups() }
+  if (S.data) { loadDetect(); loadOpenRouter(false) }
+}
+
+// What GitHub says about the repo (gh, cached for ten minutes on the board).
+async function loadPrivacy() {
+  const project = S.project
+  try {
+    const res = await api(`api/privacy?project=${encodeURIComponent(project)}&live=1`)
+    if (project !== S.project) return
+    S.privacy = res
+    S.privacyLive = true
+    if (S.tab === 'project') renderSettings()
+  } catch (err) { if (S.tab === 'project') sMsg(err.message, 'bad') }
+}
+
+async function loadBackups() {
+  const project = S.project
+  try {
+    const res = await api(`api/backups/status?project=${encodeURIComponent(project)}&live=1`)
+    if (project !== S.project) return
+    S.backups = res
+    if (S.tab === 'project') renderSettings()
+  } catch (err) { if (S.tab === 'project') sMsg(err.message, 'bad') }
+}
+
+async function loadProviders(live) {
+  const project = S.project
+  try {
+    const res = await api(`api/providers?project=${encodeURIComponent(project)}&live=${live ? 1 : 0}`)
+    if (project !== S.project) return
+    S.providers = res.providers
+    S.providersLive = live
+    if (S.tab === 'roles' || S.tab === 'providers') renderSettings()
+  } catch (err) { if (S.tab === 'providers') sMsg(err.message, 'bad') }
+}
+
+// What this PC has (claude, codex, opencode, aider, Ollama), from each CLI's own
+// read-only status. An older board without /api/detect just shows nothing.
+async function loadDetect() {
+  const project = S.project
+  S.detecting = true
+  if (S.tab === 'providers') renderSettings()
+  try {
+    const q = S.ollamaUrl ? `&ollama_url=${encodeURIComponent(S.ollamaUrl)}` : ''
+    const res = await api(`api/detect?project=${encodeURIComponent(project)}${q}`)
+    if (project !== S.project) return
+    S.detect = res
+    const ol = res.providers.find((p) => p.kind === 'ollama')
+    if (ol && !S.ollamaUrl) S.ollamaUrl = ol.url || ''
+  } catch (err) { if (project === S.project) S.detect = { error: err.message, providers: [] } }
+  S.detecting = false
+  if (S.tab === 'roles' || S.tab === 'providers') renderSettings()
+}
+
+// OpenRouter's catalogue with prices, cached a day on this machine.
+async function loadOpenRouter(refresh) {
+  const project = S.project
+  S.orBusy = true
+  if (S.tab === 'providers') renderSettings()
+  try {
+    const res = await api(`api/openrouter/models?project=${encodeURIComponent(project)}${refresh ? '&refresh=1' : ''}`)
+    if (project !== S.project) return
+    S.or = res
+    if (refresh && res.configured && !res.error) {
+      const sync = await api('api/openrouter/sync-prices', { project })
+      adoptServerConfig(sync)
+      sMsg(sync.written.length ? `Refreshed ${res.count} models; prices synced for ${sync.written.join(', ')}` : `Refreshed ${res.count} models`, 'good')
+    } else if (refresh && res.error) sMsg(res.error, 'bad')
+  } catch (err) { if (project === S.project) S.or = { error: err.message, models: [] } }
+  S.orBusy = false
+  if (S.tab === 'roles' || S.tab === 'providers') renderSettings()
+}
+
+// The server changed config.json (synced prices, added providers): take its
+// copy as the saved one, and carry the same change into your unsaved draft.
+function adoptServerConfig(res) {
+  if (!res?.version || !res.config) return
+  const wasDirty = dirty()
+  if (res.config.prices_usd_per_mtok) {
+    S.draft.prices_usd_per_mtok = { ...(S.draft.prices_usd_per_mtok || {}) }
+    for (const [k, v] of Object.entries(res.config.prices_usd_per_mtok)) if (v?.source === 'openrouter') S.draft.prices_usd_per_mtok[k] = v
+  }
+  for (const [k, v] of Object.entries(res.config.providers || {})) {
+    if (!S.draft.providers?.[k]) { S.draft.providers = S.draft.providers || {}; S.draft.providers[k] = v }
+  }
+  S.data.config = res.config
+  S.data.version = res.version
+  if (!wasDirty) S.draft = clone(res.config)
+}
+
+const money2 = (n) => (n == null ? '?' : n >= 10 ? `$${Math.round(n)}` : `$${Number(n.toPrecision(3))}`)
+function orPriceMap() {
+  const m = new Map()
+  for (const x of S.or?.models || []) m.set(x.id, x.prices || {})
+  return m
+}
+function priceLabel(p) {
+  if (!p || p.input == null || p.output == null) return ''
+  return p.input === 0 && p.output === 0 ? 'free' : `${money2(p.input)}/${money2(p.output)} per M`
+}
+
+function renderDetect() {
+  if (!S.detect && !S.detecting) return ''
+  let html = '<div class="detect"><h3>Detect on this PC</h3>'
+  if (!S.detect) return html + '<p class="s-note">Looking for claude, codex, opencode and Ollama…</p></div>'
+  if (S.detect.error) html += `<p class="s-note">${esc(S.detect.error)}</p>`
+  for (const p of S.detect.providers) {
+    const up = p.kind === 'ollama' ? p.running : p.installed
+    const badges = [p.kind === 'ollama'
+      ? (p.running ? '<span class="badge good">running</span>' : p.running === false ? '<span class="badge warn">not answering</span>' : '')
+      : (p.installed ? '<span class="badge good">installed</span>' : '<span class="badge">not found</span>')]
+    if (p.signed_in === true) badges.push('<span class="badge good">signed in</span>')
+    if (p.signed_in === false) badges.push('<span class="badge warn">not signed in</span>')
+    const can = p.suggested_conf && up && !p.already_configured
+    const action = p.name === 'claude' ? '<span class="badge">built in</span>'
+      : p.already_configured ? `<span class="badge">Added${p.configured_as && p.configured_as !== p.name ? ` as ${esc(p.configured_as)}` : ''}</span>`
+      : can ? `<button class="btn primary" data-detadd="${esc(p.name)}">Add</button>` : ''
+    html += `<div class="drow" data-drow="${esc(p.name)}"><span class="v ${up ? 'good' : ''}"></span><b>${esc(p.name)}</b>${badges.join('')}
+      <span class="num">${(p.models || []).length} model${(p.models || []).length === 1 ? '' : 's'}</span>${action}
+      <div class="detail">${esc(p.detail || '')}</div>${p.fix ? `<div class="detail">next: <code>${esc(p.fix)}</code></div>` : ''}`
+    if (p.kind === 'ollama') {
+      html += `<div class="row" style="flex-basis:100%;display:flex;gap:8px;margin-top:6px">
+        <input class="inp" style="flex:1 1 220px" data-ollamaurl spellcheck="false" placeholder="http://localhost:11434" value="${esc(S.ollamaUrl || p.url || '')}" aria-label="Ollama URL">
+        <button class="btn" data-detagain ${S.detecting ? 'disabled' : ''}>${S.detecting ? 'Detecting…' : 'Detect again'}</button></div>`
+      if (p.already_configured && p.configured_url && p.url && p.configured_url !== p.url) html += `<div class="hint">Your config points ${esc(p.configured_as)} at ${esc(p.configured_url)}; change base_url under “Edit ${esc(p.configured_as)}’s settings” to use ${esc(p.url)}/v1.</div>`
+      if (p.hint) html += `<div class="hint" data-wslhint>${esc(p.hint)}</div>`
+    }
+    html += '</div>'
+  }
+  if (S.or?.configured) {
+    html += `<div class="drow" data-drow="openrouter"><span class="v ${S.or.count ? 'good' : ''}"></span><b>${esc(S.or.provider)}</b>
+      <span class="badge">OpenRouter</span><span class="num">${S.or.count || 0} models</span>
+      <button class="btn" data-orrefresh ${S.orBusy ? 'disabled' : ''}>${S.orBusy ? 'Refreshing…' : 'Refresh models'}</button>
+      <div class="detail">${S.or.fetched_at ? `last fetched ${esc(S.or.fetched_at.replace('T', ' ').replace('Z', ' UTC'))}` : 'not fetched yet'}${S.or.error ? ` · ${esc(S.or.error)}` : ''}. Prices for the models your roles use are copied into prices_usd_per_mtok when you save or refresh.</div></div>`
+  }
+  return html + '<p class="s-note">Found from each CLI’s own status; nothing here signs you in. Add puts the provider under config.json providers.</p></div>'
+}
+
+function renderSettings() {
+  $('s-tabs').innerHTML = TABS.map(([k, label]) =>
+    `<button class="role-btn ${S.tab === k ? 'on' : ''}" data-stab="${k}">${label}</button>`).join('')
+  const body = $('s-body')
+  const keep = body.scrollTop
+  if (!S.data) { body.innerHTML = ''; sFoot(); return }
+  body.innerHTML = { project: renderProjectTab, roles: renderRolesTab, providers: renderProvidersTab,
+    output: renderOutputTab, adaptive: () => renderFormTab(['adaptive']), memory: () => renderFormTab(['memory']),
+    machine: renderMachineTab, general: renderGeneralTab, json: renderJsonTab }[S.tab]()
+  body.scrollTop = keep
+  sFoot()
+}
+
+// Models a role can pick: Claude's, the models this project already uses, and
+// what each provider lists (Ollama's pulled models, OpenRouter's catalogue).
+function modelOptions(current) {
+  const groups = new Map()
+  const add = (ref) => {
+    ref = normRef(ref)
+    const p = ref.split(':')[0]
+    if (!groups.has(p)) groups.set(p, new Set())
+    groups.get(p).add(ref)
+  }
+  for (const p of S.providers || []) for (const m of p.models || []) add(m)
+  for (const p of S.detect?.providers || []) for (const m of p.models || []) add(m)
+  if (S.or?.configured) for (const m of S.or.models || []) add(`${S.or.provider}:${m.id}`)
+  for (const slot of S.data.slots) for (const r of chainOf(getAt(S.draft, slot.path))) add(r)
+  if (current) add(current)
+  return groups
+}
+
+function modelSelect(current, attrs) {
+  const groups = modelOptions(current)
+  const cur = current ? normRef(current) : ''
+  const known = new Set(['claude', ...Object.keys(S.draft.providers || {})])
+  const prices = S.or?.configured ? orPriceMap() : null
+  let html = `<select class="sel" ${attrs}>`
+  if (!current) html += '<option value="" selected>Add a fallback…</option>'
+  for (const [p, refs] of groups) {
+    const priced = prices && p === S.or.provider
+    const label = known.has(p) ? p : `${p} (not added yet: Providers, Add)`
+    html += `<optgroup label="${esc(label)}">` + [...refs].slice(0, 800).map((r) => {
+      const id = r.slice(p.length + 1)
+      const tag = priced ? priceLabel(prices.get(id)) : ''
+      return `<option value="${esc(r)}" ${r === cur ? 'selected' : ''}>${esc(id)}${tag ? ` · ${esc(tag)}` : ''}</option>`
+    }).join('') + '</optgroup>'
+  }
+  html += '<option value="__other">Another model…</option></select>'
+  return html
+}
+
+function renderRolesTab() {
+  let group = null
+  let html = '<p class="s-note">Each role runs on the first model; the rest are fallbacks, tried in order when one fails. Adaptive can still step the builder up (see Adaptive).</p>'
+  S.data.slots.forEach((slot, i) => {
+    if (slot.group !== group) { group = slot.group; html += `<div class="s-group">${esc(group)}</div>` }
+    const chain = chainOf(getAt(S.draft, slot.path))
+    const fallbacks = chain.slice(1).map((r, j) => `<span class="then">then</span><span class="fb">${esc(normRef(r))}<button title="Remove" data-fbdel="${i}:${j + 1}">×</button></span>`).join('')
+    html += `<div class="srow"><div class="lbl">${esc(slot.label)}<small>${esc(slot.path.join('.'))}</small></div>
+      <div class="chain">${modelSelect(chain[0] || '', `data-slot="${i}" data-pos="0" aria-label="${esc(slot.label)} model"`)}
+      ${fallbacks}${modelSelect('', `data-slot="${i}" data-pos="new" aria-label="Add a fallback for ${esc(slot.label)}"`)}</div></div>`
+  })
+  if (!S.providersLive) html += '<p class="s-note">Looking up the models each provider offers…</p>'
+  return html
+}
+
+function setChain(slot, chain) {
+  setAt(S.draft, slot.path, chain.length === 1 ? chain[0] : chain)
+}
+
+function keyRow(p) {
+  const k = p.key
+  if (!k) return ''
+  const state = k.set ? `Key ${esc(k.masked)} (${k.from === 'environment' ? `from $${esc(k.name)} in your environment` : 'saved on this machine'})` : `No key yet (${esc(k.name)})`
+  return `<div class="detail">${state}</div>
+    <div class="row"><input class="inp" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a key for ${esc(p.name)}" data-keyin="${esc(p.name)}">
+    <button class="btn" data-keysave="${esc(p.name)}">Save key</button>
+    ${k.set && k.from === 'saved' ? `<button class="btn bad" data-keydel="${esc(p.name)}">Remove</button>` : ''}</div>`
+}
+
+// A CLI's own sign-in, running on the board: its output, any link it prints,
+// and a box for a code it asks for.
+function loginPanel(login) {
+  return `<pre>${esc(login.output || 'Starting…')}</pre><div class="row">
+    ${login.urls.map((u) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener noreferrer">Open sign-in page ↗</a>`).join('')}
+    ${login.running ? `<input class="inp" placeholder="Paste the code it asks for" data-codein="${esc(login.id)}">
+      <button class="btn" data-codesend="${esc(login.id)}">Send</button>
+      <button class="btn" data-logincancel="${esc(login.id)}">Cancel</button>` : `<span class="detail">${login.exit === 0 ? 'Finished.' : `Stopped (exit ${esc(login.exit)}).`}</span>`}</div>`
+}
+
+function renderProvidersTab() {
+  if (!S.providers) return renderDetect() + '<p class="s-note">Checking providers…</p>'
+  let html = renderDetect() + '<p class="s-note">Keys and sign-ins stay on this machine (~/.factory/secrets.json, or each CLI’s own login). They never go into config.json or the project.</p>'
+  for (const p of S.providers) {
+    const tone = p.ready ? 'good' : p.connect === 'none' ? '' : 'stop'
+    const login = S.logins[p.name]
+    html += `<div class="pcard"><div class="top"><span class="v ${tone}"></span><b>${esc(p.name)}</b><span class="num">${esc(p.type)}</span></div>
+      <div class="detail">${esc(p.detail || '')}</div>`
+    if (p.connect === 'cli-login') {
+      html += `<div class="row"><button class="btn ${p.ready ? '' : 'primary'}" data-login="${esc(p.name)}">${p.ready ? 'Sign in again' : 'Sign in'}</button>
+        <span class="detail">Uses ${esc(p.binary)}’s own sign-in.</span></div>`
+      if (login) html += loginPanel(login)
+    } else if (p.connect === 'oauth-openrouter') {
+      html += `<div class="row"><button class="btn ${p.ready ? '' : 'primary'}" data-oauth="${esc(p.name)}">${p.ready ? 'Connect again' : 'Connect with OpenRouter'}</button>
+        <span class="detail">OpenRouter makes a key for the factory and sends it back here.</span></div>` + keyRow(p)
+    } else if (p.connect === 'key') {
+      html += keyRow(p)
+    } else if (p.connect === 'own-config' && p.hint) {
+      html += `<div class="detail">To sign in, run <code>${esc(p.hint)}</code> in a terminal.</div>`
+    }
+    const models = p.models || []
+    if (p.connect === 'local' && models.length) {
+      html += `<div class="models">${models.map((m) => `<span>${esc(m.slice(p.name.length + 1))}</span>`).join('')}</div>`
+    }
+    if (p.type !== 'claude') {
+      html += `<details ${S.openDetails === p.name ? 'open' : ''} data-pdetails="${esc(p.name)}"><summary>Edit ${esc(p.name)}’s settings</summary>
+        <div class="form">${formRows(S.draft.providers?.[p.name] || {}, ['providers', p.name])}</div></details>`
+    }
+    html += '</div>'
+  }
+  return html + '<p class="s-note">Add a provider in the JSON tab under providers; it shows here once saved.</p>'
+}
+
+// ---- Project: public or private, what stays out of git, job backups --------
+const draftVis = () => String(S.draft.repo?.visibility || 'auto').toLowerCase()
+function draftPublic() {
+  const vis = draftVis()
+  if (vis === 'public') return true
+  if (vis === 'private') return false
+  const d = S.privacy?.detected
+  return !d || d === 'PUBLIC' // unknown counts as public: the safe side
+}
+function visHow() {
+  const vis = draftVis()
+  if (vis !== 'auto') return `Set to ${vis} here${vis !== S.privacy?.chosen ? ' (not saved yet)' : ''}.`
+  const d = S.privacy?.detected
+  if (d) return `GitHub says ${d.toLowerCase()} (gh repo view).`
+  return S.privacyLive ? 'GitHub didn’t say (gh isn’t signed in, or the repo isn’t on GitHub), so the factory treats it as public: the safe side.'
+    : 'Asking GitHub…'
+}
+const repoDirty = () => JSON.stringify(S.draft.repo || {}) !== JSON.stringify(S.data.config.repo || {})
+const optAttrs = (path, kind = 'optstr') => `data-field='${esc(JSON.stringify(path))}' data-kind="${kind}"`
+
+function renderProjectTab() {
+  if (!S.data.privacy) return '<p class="s-note">This board is older than the Project tab. Update the factory (factory/bin/update) to get it.</p>'
+  const pub = draftPublic()
+  const vis = draftVis()
+  const info = S.privacy || { rows: [] }
+  let html = `<div class="s-group">Repository</div>
+    <div class="srow"><div class="lbl">Visibility<small>repo.visibility</small></div><div>
+      <select class="sel" ${optAttrs(['repo', 'visibility'], 'string')} data-rerender aria-label="Repository visibility">
+        ${[['auto', 'Auto (ask GitHub)'], ['public', 'Public'], ['private', 'Private']].map(([v, l]) =>
+          `<option value="${v}" ${v === vis ? 'selected' : ''}>${l}</option>`).join('')}
+      </select>
+      <span class="badge ${pub ? 'warn' : 'good'}">${pub ? 'public' : 'private'}</span>
+      <div class="detail" style="margin-top:6px">How we know: ${esc(visHow())}</div></div></div>
+    <div class="srow"><div class="lbl">Keep config.json in git<small>repo.track_config</small></div><div>
+      <input type="checkbox" ${optAttrs(['repo', 'track_config'], 'bool')} data-rerender aria-label="Keep config.json in git"
+        ${S.draft.repo?.track_config !== false && !pub ? 'checked' : ''} ${pub ? 'disabled' : ''}>
+      <span class="detail">${pub ? 'A public repo never keeps config.json in git.' : 'Off: config.json stays on this machine only.'}</span></div></div>
+    <div class="s-group">What stays out of git</div>`
+  if (repoDirty()) html += '<p class="s-note">Save to check these against your new repository settings.</p>'
+  html += `<div class="tablewrap"><table class="ptable"><thead><tr><th>Path</th><th>Want</th><th>Now</th><th>OK</th><th>Why</th></tr></thead><tbody>
+    ${info.rows.map((r) => `<tr><td>${esc(r.path)}${r.locked ? '<span class="badge" title="Fixed for this repo: it can’t be changed here">locked</span>' : ''}</td>
+      <td>${esc(r.want)}</td><td>${esc(r.state)}</td><td class="${r.ok ? 'yes' : 'no'}">${r.ok ? 'yes' : 'no'}</td>
+      <td class="why">${esc(r.why)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="row"><button class="btn ${info.rows.some((r) => !r.ok) ? 'primary' : ''}" data-privacyapply ${repoDirty() ? 'disabled' : ''}>Keep these out of git</button>
+      <span class="detail">${info.rows.every((r) => r.ok) ? 'All set. ' : ''}Adds lines to .gitignore and stops tracking those files (git rm --cached; they stay on disk). Nothing is committed: check git status and commit .gitignore yourself.</span></div>
+    <p class="s-note">API keys never go in the repo either way: they live in ~/.factory/secrets.json on this machine.</p>`
+  return html + renderBackups(pub)
+}
+
+function renderBackups(pub) {
+  const b = S.draft.backups || {}
+  const on = b.enabled === true
+  const to = b.to === 'drive' ? 'rclone' : (b.to || 'composio')
+  const st = S.backups
+  let html = `<div class="s-group">Job backups</div>
+    <p class="s-note">A copy of each finished job’s files (issue, spec, reviews, logs) somewhere outside this machine. Off by default.</p>
+    <div class="srow"><div class="lbl">Back up jobs<small>backups.enabled</small></div><div>
+      <input type="checkbox" ${optAttrs(['backups', 'enabled'], 'bool')} data-rerender aria-label="Back up jobs" ${on ? 'checked' : ''}>
+      <span class="detail">${on ? 'On: jobs are copied when they finish.' : 'Off: nothing is copied.'}</span></div></div>
+    <div class="srow ${on ? '' : 'dim'}"><div class="lbl">Where to<small>backups.to</small></div><div>
+      <select class="sel" ${optAttrs(['backups', 'to'], 'string')} data-rerender aria-label="Where job backups go">
+        <option value="composio" ${to === 'composio' ? 'selected' : ''}>Google Drive (Composio)</option>
+        <option value="rclone" ${to === 'rclone' ? 'selected' : ''}>Google Drive (rclone)</option>
+        <option value="repo" ${to === 'repo' ? 'selected' : ''} ${pub ? 'disabled' : ''}>This repo, own branch${pub ? ' (not for a public repo)' : ''}</option>
+      </select>
+      ${to === 'repo' && pub ? '<div class="detail" style="color:var(--human);margin-top:6px">This repo is public, so job files can’t go on a branch of it: anyone could read them. Pick Google Drive.</div>'
+        : pub ? '<div class="detail" style="margin-top:6px">“This repo” is off: the repo is public, and job files would be readable by anyone.</div>' : ''}</div></div>`
+  html += `<div class="pcard ${on ? '' : 'dim'}">`
+  if (to === 'composio') {
+    const key = st?.composio_key
+    const c = st?.composio
+    const label = S.cz?.label || (c ? (c.connected ? 'Connected' : c.state === 'FAILED' || c.state === 'EXPIRED' ? 'Failed'
+      : c.connected_account_id ? (c.state ? `Not connected (${c.state.toLowerCase()})` : 'Not connected') : 'Not connected yet') : 'Checking…')
+    const tone = /^Connected/.test(label) ? 'good' : /^(Failed|Not connected \()/.test(label) ? 'stop' : /^Waiting/.test(label) ? 'warn' : ''
+    html += `<div class="top"><span class="dot ${tone}"></span><b>Google Drive through Composio</b><span class="num">${esc(label)}</span></div>
+      <div class="detail">Composio keeps the Google sign-in; the factory keeps only ids that aren’t secret, in config.json.</div>
+      <div class="detail" style="margin-top:6px">${key ? (key.set ? `Composio key ${esc(key.masked)} (${key.from === 'environment' ? `from $${esc(key.name)} in your environment` : 'saved on this machine'})` : `No Composio key yet (${esc(key.name)})`) : 'Checking the key…'}</div>
+      <div class="row"><input class="inp" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Composio API key" data-czkeyin aria-label="Composio API key">
+        <button class="btn" data-czkey>Save key</button></div>
+      <div class="row"><button class="btn ${c?.connected ? '' : 'primary'}" data-czconnect ${key && !key.set ? 'disabled' : ''}>${c?.connected ? 'Connect again' : 'Connect Google Drive'}</button>
+        <span class="detail">${S.cz?.label === 'Waiting' ? 'Finish signing in to Google in the new tab; this checks every few seconds.' : 'Opens Composio’s Google sign-in in a new tab.'}</span></div>
+      ${c?.error && key?.set && !S.cz ? `<div class="detail" style="color:var(--human);margin-top:6px">${esc(c.error)}</div>` : ''}
+      ${S.cz?.error ? `<div class="detail" style="color:var(--human);margin-top:6px">${esc(S.cz.error)}</div>` : ''}
+      <div class="srow"><div class="lbl">Folder<small>backups.composio.folder</small></div><div>
+        <input class="inp" ${optAttrs(['backups', 'composio', 'folder'])} placeholder="factory-backups" value="${esc(b.composio?.folder || '')}"></div></div>`
+  } else if (to === 'rclone') {
+    const r = b.rclone || b.drive || {}
+    const remote = r.remote || 'gdrive'
+    const remotes = st?.rclone_remotes
+    const state = !st ? 'Checking…' : remotes === null ? 'rclone isn’t installed' : remotes.includes(remote) ? 'Connected' : 'Not set up'
+    const login = S.logins[`drive:${remote}`]
+    html += `<div class="top"><span class="dot ${state === 'Connected' ? 'good' : state === 'Checking…' ? '' : 'stop'}"></span><b>Google Drive through rclone</b><span class="num">${esc(state)}</span></div>
+      <div class="detail">rclone’s own Google sign-in, with drive.file access: it sees only the files it makes. The token stays in rclone’s config.</div>
+      ${remotes === null ? '<div class="detail" style="margin-top:6px">Install it first: sudo apt install rclone (or rclone.org/install).</div>' : ''}
+      <div class="srow"><div class="lbl">Remote name<small>backups.rclone.remote</small></div><div class="row" style="margin:0">
+        <input class="inp" ${optAttrs(['backups', 'rclone', 'remote'])} data-rerender placeholder="gdrive" value="${esc(r.remote || '')}">
+        <button class="btn ${state === 'Connected' ? '' : 'primary'}" data-driveconnect="${esc(remote)}" ${remotes === null ? 'disabled' : ''}>${state === 'Connected' ? 'Connect again' : 'Connect'}</button></div></div>
+      ${login ? loginPanel(login) : ''}
+      <div class="srow"><div class="lbl">Folder<small>backups.rclone.folder</small></div><div>
+        <input class="inp" ${optAttrs(['backups', 'rclone', 'folder'])} placeholder="factory-backups" value="${esc(r.folder || '')}"></div></div>`
+  } else {
+    html += `<div class="top"><span class="dot ${pub ? 'stop' : 'good'}"></span><b>This repo, own branch</b><span class="num">${pub ? 'blocked: public repo' : 'private repo'}</span></div>
+      <div class="detail">Job files go on their own branch of this repo, never on ${esc(S.draft.base_branch || 'main')}, and the branch is pushed to origin.</div>
+      <div class="srow"><div class="lbl">Branch<small>backups.repo.branch</small></div><div>
+        <input class="inp" ${optAttrs(['backups', 'repo', 'branch'])} placeholder="factory-jobs" value="${esc(b.repo?.branch || '')}"></div></div>`
+  }
+  return html + '</div><p class="s-note">Save writes these choices to config.json. Keys and sign-ins stay on this machine.</p>'
+}
+
+// Connect Google Drive through Composio: open its Connect Link, then check
+// every 4 seconds, for up to 10 minutes, until the account is ACTIVE.
+let czTimer = null
+async function composioConnect() {
+  const win = window.open('', '_blank') // opened now, so the browser doesn't block it
+  try {
+    const res = await api('api/composio/connect', { project: S.project })
+    if (win) { win.opener = null; win.location = res.redirect_url } else window.open(res.redirect_url, '_blank', 'noopener')
+    // The board saved the Composio ids in config.json: take them into the page too.
+    S.data.version = res.version
+    for (const c of [S.data.config, S.draft]) {
+      c.backups = c.backups || {}
+      c.backups.composio = { ...(c.backups.composio || {}), ...res.composio }
+    }
+    S.cz = { label: 'Waiting', started: Date.now() }
+    sMsg('Finish signing in to Google in the new tab.')
+    renderSettings()
+    clearTimeout(czTimer)
+    czTimer = setTimeout(pollComposio, 4000)
+  } catch (err) {
+    if (win) win.close()
+    S.cz = { label: 'Failed', error: err.message }
+    sMsg(err.message, 'bad')
+    renderSettings()
+  }
+}
+async function pollComposio() {
+  if (!S.cz || S.cz.label !== 'Waiting') return
+  const project = S.project
+  try {
+    const st = await api(`api/composio/status?project=${encodeURIComponent(project)}`)
+    if (project !== S.project) return
+    if (st.connected) { S.cz = { label: 'Connected' }; sMsg('Google Drive is connected.', 'good'); loadBackups() }
+    else if (st.label === 'Failed') S.cz = { label: 'Failed', error: st.error || `The sign-in ended as ${String(st.state || 'failed').toLowerCase()}.` }
+  } catch (err) { S.cz = { label: 'Failed', error: err.message } }
+  if (S.cz.label === 'Waiting' && Date.now() - S.cz.started > 10 * 60 * 1000) {
+    S.cz = { label: 'Failed', error: 'Still not connected after 10 minutes. The link has expired; press Connect Google Drive again.' }
+  }
+  if (S.tab === 'project') renderSettings()
+  if (S.cz.label === 'Waiting') czTimer = setTimeout(pollComposio, 4000)
+}
+
+// ---- Output: how agents write their prose ----------------------------------
+function renderOutputTab() {
+  const styles = S.data.styles || {}
+  const names = Object.keys(styles)
+  if (!names.length) return '<p class="s-note">No styles found (factory/styles.json). Update the factory to get them.</p>'
+  const cur = S.draft.output?.style || 'full'
+  const byRole = S.draft.output?.by_role || {}
+  let html = `<p class="s-note">How agents write the prose in their files: summaries, notes, the PR’s description. Every heading, first line and machine-read line stays exactly as each agent’s instructions say, because the factory reads those; a style changes only the words under them.</p>
+    <div class="s-group">Default for every agent <small style="text-transform:none;letter-spacing:0">(output.style)</small></div>
+    <div class="pick-grid">${names.map((k) => `<button class="pick-card ${k === cur ? 'on' : ''}" data-style="${esc(k)}" aria-pressed="${k === cur}">
+      <b>${esc(styles[k].label || k)}</b><span>${esc(styles[k].blurb || '')}</span><small>${esc(k)}</small></button>`).join('')}</div>
+    <div class="s-group">Per role <small style="text-transform:none;letter-spacing:0">(output.by_role)</small></div>`
+  for (const r of S.data.style_roles || []) {
+    const v = byRole[r] || ''
+    html += `<div class="srow"><div class="lbl">${esc(r)}<small>output.by_role.${esc(r)}</small></div><div>
+      <select class="sel" data-rolestyle="${esc(r)}" aria-label="${esc(r)} style">
+        <option value="" ${v ? '' : 'selected'}>Same as default (${esc(styles[cur]?.label || cur)})</option>
+        ${names.map((k) => `<option value="${esc(k)}" ${k === v ? 'selected' : ''}>${esc(styles[k].label || k)}</option>`).join('')}
+        ${v && !styles[v] ? `<option value="${esc(v)}" selected>${esc(v)} (not in styles.json)</option>` : ''}
+      </select></div></div>`
+  }
+  return html + '<p class="s-note">Add your own style in factory/styles.json; it shows here.</p>'
+}
+
+// ---- Machine: who this board serves -----------------------------------------
+function renderMachineTab() {
+  const m = S.machine
+  if (!m) return '<p class="s-note">This board is older than the Machine tab. Update the factory to get it.</p>'
+  const modes = [
+    ['self', 'Self serve', 'This device serves its own board, on localhost only. Your phone and other devices can’t open it.'],
+    ['connected', 'Connected serve', 'This device is the main host. Your phone and other devices reach its board over your private tailnet (the tailnet plugin).'],
+  ]
+  let note = ''
+  if (m.serve === 'connected' && !m.tailnet) note = 'The tailnet plugin is off, so nothing can reach this board yet. Turn it on with factory/plugins/tailnet on, then restart the board.'
+  else if (m.serve === 'connected' && !m.listening) note = 'The tailnet plugin is on. Restart the board (factory/bin/board) so it starts listening for your phone.'
+  else if (m.serve === 'connected') note = 'Your phone can open this board now, for the Tailscale users you allowed (factory/plugins/tailnet status).'
+  else if (m.tailnet) note = 'The tailnet plugin is on, but phones are turned away while this machine is in self serve.'
+  return `<p class="s-note">A setting of this machine, not of the project (~/.factory/board.json). It’s saved as soon as you pick it and works at once, without a restart.</p>
+    <div class="pick-grid two">${modes.map(([k, label, text]) => `<button class="pick-card ${m.serve === k ? 'on' : ''}" data-serve="${k}" aria-pressed="${m.serve === k}">
+      <b>${label}</b><span>${text}</span></button>`).join('')}</div>
+    <div class="srow" style="margin-top:12px"><div class="lbl">Tailnet plugin<small>factory/plugins/tailnet</small></div>
+      <div><span class="dot ${m.tailnet ? 'good' : ''}"></span> <span class="detail">${!m.plugin ? 'not in this install' : m.tailnet ? `on${m.listening ? ', the board is listening for it' : ', the board isn’t listening yet'}` : 'off'}</span></div></div>
+    ${note ? `<p class="s-note">${esc(note)}</p>` : ''}`
+}
+
+// A form for any part of config.json: switches for true/false, number and text
+// boxes, one line per item for lists, and JSON for anything deeper.
+function formRows(obj, path) {
+  let html = ''
+  for (const [k, v] of Object.entries(obj)) {
+    const p = [...path, k]
+    const id = esc(JSON.stringify(p))
+    const lbl = `<div class="lbl">${esc(k)}<small>${esc(p.join('.'))}</small></div>`
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      html += `<div class="s-group">${esc(p.join('.'))}</div><div class="nest">${formRows(v, p)}</div>`
+    } else if (typeof v === 'boolean') {
+      html += `<div class="srow">${lbl}<div><input type="checkbox" data-field='${id}' data-kind="bool" ${v ? 'checked' : ''}></div></div>`
+    } else if (typeof v === 'number') {
+      html += `<div class="srow">${lbl}<div><input class="inp" type="number" step="any" data-field='${id}' data-kind="number" value="${esc(v)}"></div></div>`
+    } else if (Array.isArray(v) && v.every((x) => typeof x === 'string' || typeof x === 'number')) {
+      html += `<div class="srow">${lbl}<div><textarea class="inp" rows="${Math.max(2, v.length)}" data-field='${id}' data-kind="lines" placeholder="one per line">${esc(v.join('\n'))}</textarea></div></div>`
+    } else if (typeof v === 'string' || v === null) {
+      html += `<div class="srow">${lbl}<div><input class="inp" data-field='${id}' data-kind="string" value="${esc(v ?? '')}" placeholder="${v === null ? 'none' : ''}"></div></div>`
+    } else {
+      html += `<div class="srow">${lbl}<div><textarea class="inp" data-field='${id}' data-kind="json">${esc(JSON.stringify(v, null, 2))}</textarea></div></div>`
+    }
+  }
+  return html || '<p class="s-note">Nothing here yet. Add keys in the JSON tab.</p>'
+}
+
+function renderFormTab(path) {
+  const v = getAt(S.draft, path)
+  const note = path[0] === 'adaptive'
+    ? 'How models fit the job: by_risk and by_size change a role’s models when a job is routed; step_up moves the builder to a stronger model after a failed round. New keys go in the JSON tab.'
+    : 'What the factory learns per project: review findings, gate failures and your feedback, given to agents as memory.md (factory/bin/memory).'
+  return `<p class="s-note">${note}</p><div class="form">${v && typeof v === 'object' ? formRows(v, path) : '<p class="s-note">Not in this project’s config.json yet; add it in the JSON tab.</p>'}</div>`
+}
+
+function renderGeneralTab() {
+  const rest = Object.fromEntries(Object.entries(S.draft).filter(([k]) => !OWN_TABS.has(k)))
+  return `<p class="s-note">Everything else in config.json. Roles, reviewers, providers, adaptive and memory have their own tabs.</p><div class="form">${formRows(rest, [])}</div>`
+}
+
+function renderJsonTab() {
+  return `<p class="s-note">The whole file. Edit, then press Use this JSON; Save writes it.</p>
+    <textarea class="inp json-edit" id="s-json" spellcheck="false">${esc(JSON.stringify(S.draft, null, 2))}</textarea>
+    <div class="row" style="margin-top:8px"><button class="btn" id="s-json-apply">Use this JSON</button></div>`
+}
+
+async function saveSettings() {
+  S.saving = true; sFoot(); sMsg('Saving…')
+  try {
+    const res = await api('api/settings', { project: S.project, version: S.data.version, config: S.draft })
+    S.data.version = res.version
+    S.data.config = clone(S.draft)
+    if (res.config) { S.data.config = res.config; S.draft = clone(res.config) }
+    const synced = res.synced?.length ? ` OpenRouter prices synced for ${res.synced.join(', ')}.` : ''
+    sMsg(res.warnings.length ? `Saved.${synced} ${res.warnings.join(' · ')}` : `Saved to ${S.data.file}.${synced}`, res.warnings.length ? 'warn' : 'good')
+    if (S.tab === 'roles' || S.tab === 'providers' || synced) renderSettings()
+  } catch (err) { sMsg(err.message, 'bad') }
+  S.saving = false
+  sFoot()
+}
+
+function fieldValue(el) {
+  const kind = el.dataset.kind
+  if (kind === 'bool') return el.checked
+  if (kind === 'number') { const n = Number(el.value); if (el.value === '' || Number.isNaN(n)) throw new Error('needs a number'); return n }
+  if (kind === 'lines') return el.value.split('\n').map((x) => x.trim()).filter(Boolean)
+  if (kind === 'json') return JSON.parse(el.value)
+  if (kind === 'optstr') return el.value.trim() || undefined // empty: drop the key, use the default
+  return el.value === '' && el.placeholder === 'none' ? null : el.value
+}
+
+$('settings').addEventListener('change', (e) => {
+  const el = e.target
+  if (el.id === 's-project') {
+    if (dirty() && !confirm(`Drop your unsaved changes to ${S.project}?`)) { el.value = S.project; return }
+    S.project = el.value
+    S.logins = {}
+    S.cz = null
+    clearTimeout(czTimer)
+    return loadSettings()
+  }
+  if (el.dataset.ollamaurl !== undefined) { S.ollamaUrl = el.value.trim(); return loadDetect() }
+  if (el.dataset.slot !== undefined) {
+    const slot = S.data.slots[Number(el.dataset.slot)]
+    let ref = el.value
+    if (ref === '__other') {
+      ref = (prompt('Model, as provider:model (claude:opus, codex:gpt-5-codex, ollama:qwen2.5-coder:32b)') || '').trim()
+      if (!ref) return renderSettings()
+    }
+    if (!ref) return
+    const chain = chainOf(getAt(S.draft, slot.path)).map(normRef)
+    if (el.dataset.pos === 'new') { if (!chain.includes(normRef(ref))) chain.push(ref) } else chain[0] = ref
+    setChain(slot, chain)
+    sMsg('')
+    return renderSettings()
+  }
+  if (el.dataset.field) {
+    try {
+      setAt(S.draft, JSON.parse(el.dataset.field), fieldValue(el))
+      el.style.borderColor = ''
+      sMsg('')
+      if (el.dataset.rerender !== undefined) return renderSettings()
+    } catch (err) { el.style.borderColor = 'var(--human)'; sMsg(`${JSON.parse(el.dataset.field).join('.')}: ${err.message}`, 'bad') }
+    sFoot()
+  }
+  if (el.dataset.rolestyle) {
+    const r = el.dataset.rolestyle
+    S.draft.output = S.draft.output || {}
+    const by = { ...(S.draft.output.by_role || {}) }
+    if (el.value) by[r] = el.value; else delete by[r]
+    if (Object.keys(by).length) S.draft.output.by_role = by; else delete S.draft.output.by_role
+    if (!Object.keys(S.draft.output).length) delete S.draft.output
+    sMsg('')
+    return renderSettings()
+  }
+})
+$('settings').addEventListener('toggle', (e) => {
+  if (e.target.dataset?.pdetails) S.openDetails = e.target.open ? e.target.dataset.pdetails : null
+}, true)
+
+async function pollLogin(id) {
+  const login = Object.values(S.logins).find((l) => l.id === id)
+  if (!login || !$('settings').classList.contains('on')) return
+  try {
+    const state = await api(`api/login?project=${encodeURIComponent(S.project)}&id=${encodeURIComponent(id)}`)
+    const focused = document.activeElement?.dataset?.codein === id ? document.activeElement.value : null
+    S.logins[state.provider] = state
+    if (S.tab === 'providers' || S.tab === 'project') renderSettings()
+    if (focused !== null) { const el = document.querySelector(`[data-codein="${id}"]`); if (el) { el.value = focused; el.focus() } }
+    if (state.running) setTimeout(() => pollLogin(id), 1200)
+    else if (state.provider.startsWith('drive:')) loadBackups()
+    else loadProviders(true)
+  } catch {}
+}
+
+$('settings').addEventListener('click', async (e) => {
+  const t = e.target
+  if (t.closest('[data-sclose]')) return closeSettings()
+  const tab = t.closest('[data-stab]')
+  if (tab) { S.tab = tab.dataset.stab; $('s-body').scrollTop = 0; return renderSettings() }
+  const fb = t.closest('[data-fbdel]')
+  if (fb) {
+    const [i, j] = fb.dataset.fbdel.split(':').map(Number)
+    const slot = S.data.slots[i]
+    const chain = chainOf(getAt(S.draft, slot.path))
+    chain.splice(j, 1)
+    setChain(slot, chain)
+    return renderSettings()
+  }
+  if (t.id === 's-save') return saveSettings()
+  if (t.id === 's-revert') { S.draft = clone(S.data.config); sMsg(''); return renderSettings() }
+  if (t.id === 's-json-apply') {
+    try {
+      const next = JSON.parse($('s-json').value)
+      const check = await api('api/check', { config: next })
+      if (check.errors.length) return sMsg(check.errors.join(' · '), 'bad')
+      S.draft = next
+      sMsg(check.warnings.length ? check.warnings.join(' · ') : 'Ready to save', check.warnings.length ? 'warn' : '')
+      return renderSettings()
+    } catch (err) { return sMsg(`JSON: ${err.message}`, 'bad') }
+  }
+  const name = (attr) => t.closest(`[${attr}]`)?.getAttribute(attr)
+  const style = t.closest('[data-style]')
+  if (style) {
+    S.draft.output = { ...(S.draft.output || {}), style: style.dataset.style }
+    sMsg('')
+    return renderSettings()
+  }
+  try {
+    if (t.closest('[data-detagain]')) {
+      const input = document.querySelector('[data-ollamaurl]')
+      if (input) S.ollamaUrl = input.value.trim()
+      return loadDetect()
+    }
+    if (t.closest('[data-orrefresh]')) return loadOpenRouter(true)
+    if (name('data-detadd')) {
+      const n = name('data-detadd')
+      const res = await api('api/detect/add', { project: S.project, names: [n], ollama_url: S.ollamaUrl || undefined })
+      if (res.added.length) {
+        const wasDirty = dirty()
+        S.data.config.providers = { ...(S.data.config.providers || {}), ...res.providers }
+        S.draft.providers = { ...(S.draft.providers || {}), ...res.providers }
+        S.data.version = res.version
+        if (!wasDirty) S.draft = clone(S.data.config)
+        sMsg(`Added ${res.added.join(', ')} under providers in config.json`, 'good')
+      } else sMsg(res.skipped.map((x) => `${x.name}: ${x.why}`).join(' · ') || 'Nothing to add', 'warn')
+      loadProviders(true)
+      return loadDetect()
+    }
+    const serve = t.closest('[data-serve]')
+    if (serve) {
+      S.machine = await api('api/machine', { serve: serve.dataset.serve })
+      sMsg(`This machine is in ${S.machine.serve === 'self' ? 'self' : 'connected'} serve now.`, 'good')
+      return renderSettings()
+    }
+    if (t.closest('[data-privacyapply]')) {
+      const res = await api('api/privacy/apply', { project: S.project })
+      S.privacy = { ...res.privacy, detected: res.privacy.detected ?? S.privacy?.detected }
+      const did = [...res.added.map((l) => `ignored ${l}`), ...res.untracked.map((p) => `stopped tracking ${p}`)]
+      sMsg(did.length ? `${did.join(' · ')}. Nothing committed: check git status, then commit .gitignore.` : 'Nothing to change: git already matches.', 'good')
+      return renderSettings()
+    }
+    if (t.closest('[data-czkey]')) {
+      const input = document.querySelector('[data-czkeyin]')
+      if (!input.value.trim()) return sMsg('Paste the Composio key first', 'bad')
+      await api('api/providers/key', { project: S.project, provider: 'composio', key: input.value })
+      input.value = ''
+      sMsg('Saved the Composio key on this machine (~/.factory/secrets.json)', 'good')
+      return loadBackups()
+    }
+    if (t.closest('[data-czconnect]')) return composioConnect()
+    if (name('data-driveconnect')) {
+      const state = await api('api/drive/login', { remote: name('data-driveconnect') })
+      S.logins[state.provider] = state
+      renderSettings()
+      return pollLogin(state.id)
+    }
+    if (name('data-keysave')) {
+      const p = name('data-keysave')
+      const input = document.querySelector(`[data-keyin="${CSS.escape(p)}"]`)
+      if (!input.value.trim()) return sMsg('Paste the key first', 'bad')
+      await api('api/providers/key', { project: S.project, provider: p, key: input.value })
+      input.value = ''
+      sMsg(`Saved ${p}’s key on this machine`, 'good')
+      return loadProviders(true)
+    }
+    if (name('data-keydel')) {
+      const p = name('data-keydel')
+      if (!confirm(`Remove ${p}’s saved key from this machine?`)) return
+      await api('api/providers/key/remove', { project: S.project, provider: p })
+      sMsg(`Removed ${p}’s key`, 'good')
+      return loadProviders(true)
+    }
+    if (name('data-login')) {
+      const p = name('data-login')
+      const state = await api('api/providers/login', { project: S.project, provider: p })
+      S.logins[p] = state
+      renderSettings()
+      return pollLogin(state.id)
+    }
+    if (name('data-codesend')) {
+      const id = name('data-codesend')
+      const input = document.querySelector(`[data-codein="${CSS.escape(id)}"]`)
+      await api('api/login/input', { id, text: input.value })
+      input.value = ''
+      return
+    }
+    if (name('data-logincancel')) return api('api/login/cancel', { id: name('data-logincancel') })
+    if (name('data-oauth')) {
+      const win = window.open('', '_blank')  // opened now, so the browser doesn't block it
+      const res = await api('api/providers/oauth', { project: S.project, provider: name('data-oauth') })
+      if (win) { win.opener = null; win.location = res.url } else location.href = res.url
+      sMsg('Finish in the OpenRouter tab; it comes back here with the key.')
+    }
+  } catch (err) { sMsg(err.message, 'bad') }
+})
+
+$('gear').addEventListener('click', () => openSettings())
+window.addEventListener('beforeunload', (e) => { if ($('settings').classList.contains('on') && dirty()) e.preventDefault() })
+
+window.addEventListener('hashchange', () => {
+  const name = hashParam('project')
+  const r = hashParam('role') || null
+  if (name !== filter || r !== role) { filter = name; role = r; lastRender = ''; render() }
+})
+narrow.addEventListener('change', () => { lastRender = ''; render() })
+
+// Poll while the page is open. A hidden tab (a phone in a pocket) waits, and a
+// slow poll over the tailnet never overlaps the next one.
+let polling = false
+async function tick() {
+  if (document.hidden || polling) return
+  polling = true
+  try { await poll() } finally { polling = false }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick() })
+loadSession().then(async () => {
+  await tick()
+  const want = hashParam('settings')
+  if (want && SESSION?.settings) {
+    history.replaceState(null, '', location.pathname + location.search)
+    openSettings(TABS.some(([k]) => k === want) ? want : 'project')
+  }
+})
+setInterval(tick, POLL_MS)
 </script>
 </body>
 </html>

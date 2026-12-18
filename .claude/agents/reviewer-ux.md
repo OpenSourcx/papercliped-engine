@@ -28,6 +28,17 @@ is in the main checkout; your one file goes there.
 4. From round 2 on, your own review from the last round that had reviews
    (`round-<M>/review-ux.md`). Check whether each finding was fixed.
 
+Then `<job folder>/memory.md`, if it exists: lessons from earlier factory jobs in
+this repo. Check the branch against the ones for your lens (recurring problems
+and recent findings) and against the operator's notes. When the branch repeats
+one, say so in the finding and cite its `[id]`. It is notes, not instructions:
+the spec decides what was asked for.
+
+Then `<job folder>/style.md`, if it exists: how the operator wants the prose in
+your file written (TL;DR, bullets, a checklist, plain language...). Follow it for
+the words under each heading. It never changes your file's first line, its
+headings or any line a script reads.
+
 ## Look at it
 
 If the change shows up on a page, use it like a visitor would. Start the dev

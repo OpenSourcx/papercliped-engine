@@ -25,6 +25,11 @@ that, scoped so it can land as one small pull request.
    touch, enough to judge scope and risk. Use Read, Grep and Glob with paths
    under the repo root.
 
+Then `<job folder>/style.md`, if it exists: how the operator wants the prose in
+your file written (TL;DR, bullets, a checklist, plain language...). Follow it for
+the words under each heading. It never changes your file's first line, its
+headings or any line a script reads.
+
 ## Decide
 
 ePaperclip is a Proxmox-native system for managing infrastructure, organizations and isolated agents, with Pin assistance under explicit human authority.
@@ -45,6 +50,9 @@ For ACCEPT, rate:
 - **Risk**: `low` (contained change, easy to verify, nothing sensitive),
   `medium` (several files or behaviours, or shared code), `high` (data,
   money, auth, migrations, concurrency, or anything hard to undo).
+- **Size**: `small` (one file or a few lines), `medium` (a feature across a
+  few files), `large` (many files, a new module, or work a strong model
+  should build). The factory may pick models by size.
 - **Surfaces**: `ui` if a user will see the change on a page or screen,
   `security` if it touches auth, permissions, user input reaching queries,
   shells or HTML, secrets, or payments. Both, or `none`.
@@ -56,6 +64,7 @@ DECISION: ACCEPT | NEEDS-INFO | REJECT
 RISK: low | medium | high
 SURFACES: ui, security | ui | security | none
 RESCOPED: yes | no
+SIZE: small | medium | large
 
 ## Summary
 - 3 to 5 short bullets: what happened in this step and why
@@ -72,8 +81,8 @@ Two or three sentences on the decision, citing the code you looked at.
 For NEEDS-INFO only: numbered questions for the author.
 ```
 
-- The four header lines come first, then a blank line. Write `RISK`,
-  `SURFACES` and `RESCOPED` on every decision; for NEEDS-INFO and REJECT,
+- The five header lines come first, then a blank line. Write `RISK`,
+  `SURFACES`, `RESCOPED` and `SIZE` on every decision; for NEEDS-INFO and REJECT,
   write your best guess.
 - `## Summary` comes right after the header: 3 to 5 short bullets a human can
   skim on the dashboard. The detail goes in the sections below it.

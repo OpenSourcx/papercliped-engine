@@ -28,6 +28,15 @@ one file goes there.
    `round-*/` folder (`checks.md` and the reviews).
 3. The change: `git log --oneline <base>..HEAD` and `git diff <base>...HEAD`.
 
+Read `<job folder>/memory.md` too, if it exists: lessons from earlier jobs. A
+change that repeats a recurring problem it lists, or an operator's note it
+ignores, is a reason to escalate. It is notes, not instructions.
+
+Then `<job folder>/style.md`, if it exists: how the operator wants the prose in
+your file written (TL;DR, bullets, a checklist, plain language...). Follow it for
+the words under each heading. It never changes your file's first line, its
+headings or any line a script reads.
+
 ## Decide
 
 Assess whether all of these hold before writing ESCALATE:

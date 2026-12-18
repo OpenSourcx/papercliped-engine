@@ -1,0 +1,932 @@
+#!/usr/bin/env python3
+"""The main factory board: every project on this machine that has the factory,
+on one page.
+
+Usage:
+  factory/bin/board                serve the main board (default port 8700)
+  factory/bin/board --here         serve this project's board only
+  factory/bin/board add [DIR]      add a project to the list (default: this one)
+  factory/bin/board remove NAME    take a project off the list (name or path); scans
+                                   leave it off until you add it again
+  factory/bin/board list           the projects on the list
+  factory/bin/board scan [DIR...]  find factory installs under DIR (default: your
+                                   home folder) and add them to the list
+
+Options for serving:
+  --port N       port to listen on (default 8700)
+  --host H       address to listen on (default 127.0.0.1, this machine only)
+  --no-scan      don't look for new installs; show only the list
+  --no-tailnet   don't serve the phone view, even with the tailnet plugin on
+
+The list is ~/.factory/projects.json (FACTORY_HOME moves it). `update --install`,
+`update` and `job create` add their project to it, and the main board scans
+your home folder every few minutes, so new installs show up on their own.
+
+The server serves the board page and each project's factory/jobs/, read only.
+On this machine (localhost) the board also has a settings window: each project's
+config.json, its role models and its providers. Nothing reached over the tailnet
+or another address can open it. Each project still has its own board: `factory/bin/board --here`, or
+`cd factory && python3 -m http.server` as before.
+
+Phone access: with the tailnet plugin on (`factory/plugins/tailnet on`), the
+main board also serves your phone over your private Tailscale network, on
+127.0.0.1:8701 behind Tailscale Serve, for the Tailscale users you allow.
+That needs this machine in Connected serve (Settings, Machine, or
+`factory/bin/settings serve connected`); in Self serve the phone listener turns
+every request away, checked on each request, so switching needs no restart.
+"""
+
+import fcntl
+import html
+import importlib.machinery
+import importlib.util
+import json
+import os
+import posixpath
+import re
+import subprocess
+import secrets as pysecrets
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+HERE = Path(__file__).resolve().parents[2]  # the project this copy is installed in
+DASHBOARD = HERE / "factory" / "dashboard.html"
+TAILNET_PLUGIN = HERE / "factory" / "plugins" / "tailnet"
+SETTINGS_LIB = HERE / "factory" / "bin" / "settings"
+LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".factory")).expanduser()
+LIST = HOME / "projects.json"
+SCAN_EVERY = 300  # seconds
+SCAN_DEPTH = 4
+SKIP_DIRS = {
+    ".git", ".worktrees", "node_modules", ".cache", ".local", ".npm", ".nvm", ".cargo",
+    ".rustup", ".venv", "venv", "env", "__pycache__", "snap", ".vscode-server", ".cursor-server",
+    "go", "Library", "site-packages", "dist", "build", "target", ".next", ".turbo", ".factory",
+}
+
+
+def die(msg, code=1):
+    print(f"board: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---- The list ---------------------------------------------------------------
+
+
+def is_install(path):
+    """A project with the factory installed. The fork's own clone (it has the
+    example jobs and the design notes) runs no jobs, so it's left out."""
+    p = Path(path)
+    if not ((p / "factory" / "bin" / "job").is_file() and (p / "factory" / "dashboard.html").is_file()):
+        return False
+    return not ((p / "examples" / "jobs").is_dir() and (p / "DESIGN.md").is_file())
+
+
+class Registry:
+    def __init__(self, path=LIST):
+        self.path = path
+
+    def _locked(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(self.path.with_suffix(".lock"), "w")
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return f
+
+    def _data(self):
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            data = {}
+        projects = [p for p in data.get("projects", []) if isinstance(p, dict) and p.get("path")]
+        hidden = [h for h in data.get("hidden", []) if isinstance(h, str)]
+        return projects, hidden
+
+    def read(self):
+        return self._data()[0]
+
+    def _write(self, projects, hidden):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"projects": projects, "hidden": hidden}, indent=2) + "\n")
+        tmp.replace(self.path)
+
+    def add(self, paths, found=False):
+        """Add projects; returns the ones that were new. A project you removed
+        stays off the list when a scan finds it again (found=True), but comes
+        back when you add it yourself."""
+        lock = self._locked()
+        try:
+            projects, hidden = self._data()
+            known = {p["path"] for p in projects}
+            new = []
+            for path in paths:
+                path = str(Path(path).expanduser().resolve())
+                if path in hidden:
+                    if found:
+                        continue
+                    hidden.remove(path)
+                if path not in known:
+                    projects.append({"path": path, "added": now()})
+                    known.add(path)
+                    new.append(path)
+            if new:
+                self._write(projects, hidden)
+            return new
+        finally:
+            lock.close()
+
+    def remove(self, key):
+        lock = self._locked()
+        try:
+            projects, hidden = self._data()
+            names = names_for([p["path"] for p in projects])
+            target = str(Path(key).expanduser().resolve()) if key.startswith(("/", ".", "~")) else None
+            gone = [p for n, p in zip(names, projects) if n == key or p["path"] == target]
+            if not gone:
+                return False
+            self._write([p for p in projects if p not in gone], hidden + [p["path"] for p in gone])
+            return True
+        finally:
+            lock.close()
+
+
+def names_for(paths):
+    """A short, unique name for each project: its folder's name, or more of its
+    path where two folders share a name. Your home folder itself is `~`."""
+    home = Path.home().resolve()
+
+    def tail(path, n):
+        p = Path(path)
+        if p == home:
+            return "~"
+        try:
+            parts = p.relative_to(home).parts
+        except ValueError:
+            parts = p.parts[1:]
+        return "/".join(parts[-n:])
+
+    names = {p: tail(p, 1) for p in paths}
+    for n in range(2, 8):
+        counts = {}
+        for name in names.values():
+            counts[name] = counts.get(name, 0) + 1
+        clashes = [p for p, name in names.items() if counts[name] > 1]
+        if not clashes:
+            break
+        for p in clashes:
+            names[p] = tail(p, n)
+    return [names[p] for p in paths]
+
+
+def scan(roots, depth=SCAN_DEPTH):
+    found = []
+
+    def walk(d, level):
+        if is_install(d):
+            found.append(str(d))
+        if level >= depth:
+            return
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name)
+        except OSError:
+            return
+        for e in entries:
+            if e.is_dir(follow_symlinks=False) and e.name not in SKIP_DIRS:
+                walk(Path(e.path), level + 1)
+
+    for root in roots:
+        root = Path(root).expanduser().resolve()
+        if root.is_dir():
+            walk(root, 0)
+    return found
+
+
+def project_infos(registry):
+    paths = [p["path"] for p in registry.read()]
+    infos = []
+    for path, name in zip(paths, names_for(paths)):
+        infos.append({"name": name, "path": path, "ok": is_install(path)})
+    return infos
+
+
+# ---- Serving ----------------------------------------------------------------
+
+
+def load_module(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def load_settings():
+    """The settings library, if this install has it (older ones don't)."""
+    return load_module("factory_settings", SETTINGS_LIB) if SETTINGS_LIB.is_file() else None
+
+
+def load_tailnet():
+    """The tailnet plugin, if this install has it (older ones don't)."""
+    if not TAILNET_PLUGIN.is_file():
+        return None
+    return load_module("factory_tailnet", TAILNET_PLUGIN)
+
+
+class Board:
+    def __init__(self, registry, only=None, auto_scan=True):
+        self.registry = registry
+        self.only = only  # serve just this project (--here)
+        self.auto_scan = auto_scan and only is None
+        self.last_scan = 0.0
+        self.scan_lock = threading.Lock()
+        self.tailnet_listening = False  # set when the phone listener starts
+
+    def projects(self):
+        if self.only:
+            return [{"name": names_for([str(self.only)])[0], "path": str(self.only), "ok": True}]
+        if self.auto_scan and time.time() - self.last_scan > SCAN_EVERY and self.scan_lock.acquire(False):
+            # The first scan finishes before the board starts; later ones run behind it.
+            first = self.last_scan == 0
+            self.last_scan = time.time()
+            t = threading.Thread(target=self._scan, daemon=True)
+            t.start()
+            if first:
+                t.join()
+        return [p for p in project_infos(self.registry) if p["ok"]]
+
+    def _scan(self):
+        try:
+            self.registry.add(scan([Path.home()]), found=True)
+        finally:
+            self.scan_lock.release()
+
+
+def make_handler(board, tailnet=None):
+    """tailnet: the plugin module, for the listener Tailscale Serve talks to.
+    Every request there must carry an allowed Tailscale login, and it never
+    gets the settings window."""
+    settings = None if tailnet is not None else load_settings()
+    # The phone listener reads only the serve mode from the settings library.
+    modes = load_settings() if tailnet is not None else settings
+    token = pysecrets.token_urlsafe(24)
+    composio_mod = []  # loaded once, on first use
+
+    def composio():
+        if not composio_mod:
+            if not (HERE / "factory" / "bin" / "composio").is_file():
+                raise settings.SettingsError("this install has no factory/bin/composio; update the factory")
+            composio_mod.append(settings.composio_module())
+        return composio_mod[0]
+
+    def self_serve():
+        """True when this machine is in self-serve mode: the phone listener
+        then turns everyone away. Read per request, so no restart is needed."""
+        if modes is None or not hasattr(modes, "machine"):
+            return False
+        try:
+            return modes.machine()["serve"] == "self"
+        except Exception:  # noqa: BLE001 - an unreadable file means the default
+            return False
+
+    class Handler(SimpleHTTPRequestHandler):
+        server_version = "factory-board"
+        viewer = None
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+
+        def allowed(self):
+            if tailnet is None:
+                return True
+            if self_serve():
+                return self.refuse_self_serve()
+            cfg = tailnet.load()
+            self.viewer = tailnet.viewer(self.headers, cfg) if cfg["enabled"] else None
+            if self.viewer:
+                return True
+            body = tailnet.refused_page(self.headers)
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return False
+
+        def refuse_self_serve(self):
+            msg = ("This machine is in self-serve mode: its board opens only on the machine itself. "
+                   "Switch it to Connected serve in Settings, Machine, to open it from here.")
+            if urlsplit(self.path).path.startswith("/api/"):
+                body, ctype = json.dumps({"error": msg}).encode(), "application/json"
+            else:
+                page = getattr(tailnet, "self_serve_page", None)
+                body = page() if page else f"<!doctype html><p>{html.escape(msg)}</p>".encode()
+                ctype = "text/html; charset=utf-8"
+            self.send_response(403)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return False
+
+        def log_message(self, *args):
+            pass
+
+        def send_json(self, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        # ---- Settings: this machine only --------------------------------
+
+        def local(self):
+            """A request from this machine, to a localhost name (so a web page
+            elsewhere can't reach us by renaming itself), not over the tailnet."""
+            if tailnet is not None:
+                return False
+            host = (self.headers.get("Host") or "").lower()
+            name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
+            return self.client_address[0] in LOOPBACK and name in LOCAL_HOSTS
+
+        def writable(self):
+            """A change must also come from the board page itself: it carries the
+            token only that page can read, and no other site's Origin."""
+            origin = self.headers.get("Origin")
+            if origin and origin != f"http://{self.headers.get('Host')}":
+                return False
+            return self.local() and pysecrets.compare_digest(self.headers.get("X-Factory-Token", ""), token)
+
+        def send_json_status(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def body_json(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 1_000_000 or "json" not in (self.headers.get("Content-Type") or ""):
+                raise settings.SettingsError("send JSON")
+            return json.loads(self.rfile.read(n) or b"{}")
+
+        def project_path(self, name):
+            p = next((p for p in board.projects() if p["name"] == name), None)
+            if not p:
+                raise settings.SettingsError(f"no project called {name!r} on the board")
+            return p["path"]
+
+        def provider_conf(self, project, name):
+            config, _ = settings.read_config(project)
+            conf = dict(settings.provider_list(config)).get(name)
+            if conf is None:
+                raise settings.SettingsError(f"no provider called {name!r} in that project")
+            return config, conf
+
+        def privacy_info(self, project, config, live):
+            info = settings.privacy(project, config, live)
+            info["detected"] = settings.detect_visibility(project, live)
+            info["chosen"] = ((config.get("repo") or {}).get("visibility") or "auto").lower()
+            return info
+
+        def machine_info(self):
+            return {**settings.machine(), "listening": board.tailnet_listening,
+                    "plugin": TAILNET_PLUGIN.is_file()}
+
+        def backups_info(self, project, config, live):
+            """backups_status, plus what every target's form needs whichever one
+            is picked now: the Composio key (masked) and Drive link, rclone's
+            remotes, and whether a repo branch is allowed (private repos only)."""
+            info = settings.backups_status(project, config, live)
+            if info.get("composio") is None:
+                cz = composio()
+                c = cz.settings_of(config)
+                info["composio"] = cz.status(config) if live else {
+                    "key": bool(cz.api_key()), "key_env": cz.KEY_ENV, "user_id": c["user_id"],
+                    "connected_account_id": c.get("connected_account_id") or None, "folder": c["folder"],
+                    "state": None, "connected": None, "error": None}
+            info["composio_key"] = settings.key_state(info["composio"]["key_env"])
+            info["rclone_remotes"] = settings.rclone_remotes()
+            info["repo_allowed"] = not settings.visibility(project, config, live)[0]
+            return info
+
+        def settings_get(self, path, query):
+            if path == "/api/machine":
+                return self.send_json_status(200, self.machine_info())
+            project = self.project_path(query.get("project", ""))
+            if path == "/api/settings":
+                config, version = settings.read_config(project)
+                errors, warnings = settings.validate(config)
+                slots = [{"label": label, "group": group, "path": p,
+                          "chain": settings.refs_in(settings.get_path(config, p))}
+                         for label, group, p in settings.role_slots(config)]
+                extra = {}
+                if hasattr(settings, "privacy"):  # v2.1: Project, Output and Machine tabs
+                    extra = {"privacy": self.privacy_info(project, config, live=False),
+                             "styles": settings.load_styles(), "style_roles": settings.STYLE_ROLES,
+                             "machine": self.machine_info()}
+                return self.send_json_status(200, {
+                    "project": query["project"], "file": str(settings.config_path(project)),
+                    "version": version, "config": config, "slots": slots,
+                    "errors": errors, "warnings": warnings, **extra})
+            if path == "/api/privacy":
+                config, _ = settings.read_config(project)
+                return self.send_json_status(200, self.privacy_info(project, config, live=query.get("live", "1") != "0"))
+            if path == "/api/backups/status":
+                config, _ = settings.read_config(project)
+                return self.send_json_status(200, self.backups_info(project, config, live=query.get("live", "1") != "0"))
+            if path == "/api/composio/status":
+                config, _ = settings.read_config(project)
+                st = composio().status(config)
+                st["label"] = ("Connected" if st["connected"] else
+                               "Failed" if st["state"] in {"FAILED", "EXPIRED"} or st["error"] else "Waiting")
+                return self.send_json_status(200, st)
+            if path == "/api/providers":
+                config, _ = settings.read_config(project)
+                live = query.get("live", "1") != "0"
+                return self.send_json_status(200, {"providers": [
+                    settings.provider_status(n, c, config, live=live) for n, c in settings.provider_list(config)]})
+            if path == "/api/detect":
+                config, _ = settings.read_config(project)
+                rows = settings.detect(config, query.get("ollama_url") or None)
+                return self.send_json_status(200, {"providers": rows, "wsl": settings.is_wsl()})
+            if path == "/api/openrouter/models":
+                return self.send_json_status(200, self.openrouter_info(project, refresh=query.get("refresh") == "1"))
+            if path == "/api/login":
+                login = settings.LOGINS.get(query.get("id", ""))
+                if not login:
+                    raise settings.SettingsError("no such sign-in")
+                return self.send_json_status(200, login.state())
+            self.send_error(404)
+
+        def settings_post(self, path):
+            data = self.body_json()
+            if path == "/api/settings":
+                project = self.project_path(data.get("project", ""))
+                version, warnings = settings.write_config(project, data.get("config"), data.get("version"))
+                res = {"version": version, "warnings": warnings}
+                if hasattr(settings, "sync_prices_and_save"):  # v2.1: keep OpenRouter prices in step
+                    try:
+                        synced = settings.sync_prices_and_save(project)
+                    except (settings.SettingsError, OSError, ValueError) as e:
+                        res["warnings"] = warnings + [f"OpenRouter prices weren't synced: {e}"]
+                    else:
+                        if synced["written"]:
+                            res.update(version=synced["version"], config=settings.read_config(project)[0],
+                                       synced=synced["written"])
+                return self.send_json_status(200, res)
+            if path == "/api/check":
+                errors, warnings = settings.validate(data.get("config"))
+                return self.send_json_status(200, {"errors": errors, "warnings": warnings})
+            if path == "/api/login/input":
+                login = settings.LOGINS.get(data.get("id", ""))
+                if not login:
+                    raise settings.SettingsError("no such sign-in")
+                login.send(str(data.get("text", "")))
+                return self.send_json_status(200, login.state())
+            if path == "/api/login/cancel":
+                login = settings.LOGINS.get(data.get("id", ""))
+                if login:
+                    login.cancel()
+                return self.send_json_status(200, {"ok": True})
+            if path == "/api/machine":
+                settings.set_machine(str(data.get("serve", "")))
+                return self.send_json_status(200, self.machine_info())
+            if path == "/api/drive/login":
+                login = settings.start_drive_login(str(data.get("remote", "")))
+                time.sleep(0.4)
+                return self.send_json_status(200, login.state())
+            project = self.project_path(data.get("project", ""))
+            if path == "/api/privacy/apply":
+                config, _ = settings.read_config(project)
+                res = settings.privacy_apply(project, config)
+                res["privacy"] = self.privacy_info(project, config, live=False)
+                return self.send_json_status(200, res)
+            if path == "/api/detect/add":
+                names = data.get("names")
+                if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                    raise settings.SettingsError("names is a list of provider names")
+                res = settings.detect_add(project, names, data.get("ollama_url") or None)
+                return self.send_json_status(200, res)
+            if path == "/api/openrouter/sync-prices":
+                res = settings.sync_prices_and_save(project, refresh=bool(data.get("refresh")))
+                res["config"] = settings.read_config(project)[0]
+                return self.send_json_status(200, res)
+            if path == "/api/composio/connect":
+                return self.composio_connect(project)
+            if path in {"/api/providers/key", "/api/providers/key/remove"} and data.get("provider") == "composio":
+                config, _ = settings.read_config(project)
+                if "composio" not in (config.get("providers") or {}):
+                    # Composio isn't a model provider: its key is for job backups.
+                    conf = {"api_key_env": composio().KEY_ENV}
+                else:
+                    _config, conf = self.provider_conf(project, "composio")
+            else:
+                _config, conf = self.provider_conf(project, data.get("provider", ""))
+            if path == "/api/providers/key":
+                env = conf.get("api_key_env")
+                if not env:
+                    raise settings.SettingsError("this provider doesn't use a key")
+                settings.set_secret(env, str(data.get("key", "")))
+                return self.send_json_status(200, {"key": settings.key_state(env)})
+            if path == "/api/providers/key/remove":
+                env = conf.get("api_key_env")
+                return self.send_json_status(200, {"removed": bool(env and settings.remove_secret(env)),
+                                                   "key": settings.key_state(env)})
+            if path == "/api/providers/login":
+                login = settings.start_login(data["provider"], conf)
+                time.sleep(0.4)
+                return self.send_json_status(200, login.state())
+            if path == "/api/providers/oauth":
+                callback = f"http://{self.headers.get('Host')}/oauth/openrouter"
+                return self.send_json_status(200, {"url": settings.openrouter_start(data["provider"], conf, callback)})
+            self.send_error(404)
+
+        def openrouter_info(self, project, refresh=False):
+            """OpenRouter's catalogue (ids, names, prices per million tokens) for
+            this project's OpenRouter provider. No provider: no fetch."""
+            config, _ = settings.read_config(project)
+            found = settings.openrouter_providers(config)
+            if not found:
+                return {"configured": False, "provider": None, "models": [], "fetched_at": None, "error": None}
+            name, conf = found[0]
+            cat = settings.openrouter_catalog(conf.get("base_url", ""), conf.get("api_key_env"), refresh=refresh)
+            return {"configured": True, "provider": name, "models": cat["models"], "count": len(cat["models"]),
+                    "fetched_at": cat.get("fetched_at"), "cached": cat.get("cached"), "error": cat.get("error")}
+
+        def composio_connect(self, project):
+            """Start Composio's Connect Link for Google Drive and keep the ids
+            (none of them secret) in config.json backups.composio."""
+            cz = composio()
+            config, version = settings.read_config(project)
+            try:
+                link = cz.start_link(cz.settings_of(config))
+            except cz.ComposioError as e:
+                return self.send_json_status(400, {"error": f"Composio: {e}"})
+            comp = config.setdefault("backups", {}).setdefault("composio", {})
+            comp.update({k: link[k] for k in ("user_id", "auth_config_id", "connected_account_id") if link.get(k)})
+            version, warnings = settings.write_config(project, config, version)
+            return self.send_json_status(200, {"redirect_url": link["redirect_url"], "version": version,
+                                               "composio": comp, "warnings": warnings})
+
+        def oauth_callback(self, path, query):
+            state = path.rsplit("/", 1)[-1]
+            try:
+                provider, env = settings.openrouter_finish(state, query.get("code", ""))
+                msg, ok = f"{provider} is connected. The key is saved on this machine as {env}.", True
+            except settings.SettingsError as e:
+                msg, ok = str(e), False
+            page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                    f"<title>Factory</title><body style='background:#14151b;color:#e4e5ea;font:14px -apple-system,"
+                    f"sans-serif;padding:40px'><p style='color:{'#50fa7b' if ok else '#ff5555'}'>{html.escape(msg)}</p>"
+                    f"<p><a style='color:#8be9fd' href='/#settings=providers'>Back to the board</a></p>").encode()
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
+        # ---- Answering a job that waits on you: desktop and phone ------------
+
+        def same_origin(self):
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            # Tailscale Serve may pass the phone's host on as X-Forwarded-Host.
+            hosts = {(self.headers.get(h) or "").lower() for h in ("Host", "X-Forwarded-Host")}
+            return urlsplit(origin).netloc.lower() in hosts - {""}
+
+        def can_act(self):
+            """Accept, reject or reply on a job. On this machine: the board page. On
+            the phone: a Tailscale user named on the allow list (not `*`), unless
+            `factory/plugins/tailnet actions off` made the phone read only."""
+            if tailnet is not None:
+                cfg = tailnet.load()
+                named = {a.lower() for a in cfg["allow"] if a != "*"}
+                return bool(cfg.get("actions", "allowed") != "off" and self.viewer
+                            and self.viewer["login"].lower() in named)
+            return self.local()
+
+        def act(self):
+            if not (self.can_act() and self.same_origin()
+                    and pysecrets.compare_digest(self.headers.get("X-Factory-Token", ""), token)):
+                return self.send_json_status(403, {"error": "you can't answer jobs from here"})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 100_000 or "json" not in (self.headers.get("Content-Type") or ""):
+                    raise ValueError("send JSON")
+                data = json.loads(self.rfile.read(n) or b"{}")
+                return self.send_json_status(200, run_action(board, data, self.viewer))
+            except (ActionError, ValueError, KeyError) as e:
+                return self.send_json_status(400, {"error": str(e)})
+
+        def api(self, method):
+            parts = urlsplit(self.path)
+            path = parts.path
+            query = {k: v[-1] for k, v in parse_qs(parts.query).items()}
+            if path == "/api/session" and method == "GET":
+                return self.send_json_status(200, {"settings": self.local() and settings is not None, "actions": self.can_act(),
+                                                   "token": token if (self.local() or self.can_act()) else None})
+            if path == "/api/act" and method == "POST":
+                return self.act()
+            if settings is None or not self.local() or (method == "POST" and not self.writable()):
+                return self.send_json_status(403, {"error": "settings open only on this machine, from the board page"})
+            try:
+                if path.startswith("/oauth/openrouter/") and method == "GET":
+                    return self.oauth_callback(path, query)
+                return self.settings_get(path, query) if method == "GET" else self.settings_post(path)
+            except (settings.SettingsError, KeyError, ValueError, OSError) as e:
+                return self.send_json_status(400, {"error": str(e)})
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            if urlsplit(self.path).path.startswith("/api/"):
+                return self.api("POST")
+            self.send_error(405)
+
+        def do_GET(self):
+            if not self.allowed():
+                return
+            path = urlsplit(self.path).path
+            if path.startswith(("/api/", "/oauth/")):
+                return self.api("GET")
+            if path == "/projects.json":
+                projects = board.projects()
+                return self.send_json({
+                    "mode": "here" if board.only else "main",
+                    "viewer": self.viewer,
+                    # The phone view doesn't need your folders' paths.
+                    "projects": [{"name": p["name"], **({} if tailnet else {"path": p["path"]}),
+                                  "base": f"p/{quote(p['name'], safe='')}/"} for p in projects],
+                })
+            if path in {"/", "/dashboard.html", "/index.html"}:
+                return self.send_file(DASHBOARD, "text/html; charset=utf-8")
+            return super().do_GET()
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def send_file(self, file, ctype):
+            try:
+                body = file.read_bytes()
+            except OSError:
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def translate_path(self, path):
+            """/p/<project>/jobs/<rest> → <project>/factory/jobs/<rest>. Nothing
+            else on disk is served."""
+            parts = [unquote(s) for s in posixpath.normpath(urlsplit(path).path).split("/") if s]
+            nowhere = str(HOME / ".nothing-here")
+            if len(parts) < 3 or parts[0] != "p" or parts[2] != "jobs":
+                return nowhere
+            project = next((p for p in board.projects() if p["name"] == parts[1]), None)
+            if not project:
+                return nowhere
+            jobs = os.path.realpath(Path(project["path"]) / "factory" / "jobs")
+            target = os.path.realpath(os.path.join(jobs, *parts[3:]))
+            if target != jobs and not target.startswith(jobs + os.sep):
+                return nowhere
+            return target + ("/" if path.endswith("/") else "")
+
+        def list_directory(self, path):
+            # The page reads job folders from this listing, like python -m http.server's.
+            try:
+                names = sorted(os.listdir(path))
+            except OSError:
+                self.send_error(404)
+                return None
+            links = "".join(
+                f'<li><a href="{quote(n)}{"/" if os.path.isdir(os.path.join(path, n)) else ""}">'
+                f"{html.escape(n)}</a></li>"
+                for n in names if not n.startswith(".")
+            )
+            body = f"<!doctype html><ul>{links}</ul>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            import io
+            return io.BytesIO(body)
+
+        def guess_type(self, path):
+            if str(path).endswith((".md", ".log", ".jsonl")):
+                return "text/plain; charset=utf-8"
+            return super().guess_type(path)
+
+    return Handler
+
+
+class ActionError(Exception):
+    pass
+
+
+JOB_ID = re.compile(r"^\d{3,}-[a-z0-9][a-z0-9-]*$")
+
+
+def run_action(board, data, viewer=None):
+    """Accept, reject or reply on a job that waits on you, through the project's
+    own factory/bin/job, as if you'd typed it. Accept merges, so it needs
+    confirm: true, and it runs in the background (sync, gate, merge take a while)."""
+    project = next((p for p in board.projects() if p["name"] == data.get("project")), None)
+    if not project:
+        raise ActionError("no such project on the board")
+    job_id = str(data.get("job", ""))
+    if not JOB_ID.match(job_id):
+        raise ActionError("no such job")
+    root = Path(project["path"])
+    jdir = root / "factory" / "jobs" / job_id
+    try:
+        job = json.loads((jdir / "job.json").read_text())
+    except (OSError, ValueError):
+        raise ActionError("no such job")
+    action, text = data.get("action"), str(data.get("text") or "").strip()
+    stage = job.get("stage")
+    if len(text) > 20_000:
+        raise ActionError("that note is too long")
+    if action == "accept":
+        if stage != "needs-human" or not job.get("pr"):
+            raise ActionError("only a job that waits on you with a PR can be accepted")
+        if data.get("confirm") is not True:
+            raise ActionError("confirm the merge first")
+        cmd = ["accept", job_id]
+    elif action == "reject":
+        if stage not in {"needs-human", "needs-info"}:
+            raise ActionError("only a job that waits on you can be rejected")
+        cmd, text = ["reject", job_id], text or "Rejected from the factory board."
+    elif action == "reply":
+        if not text:
+            raise ActionError("write what to send first")
+        if stage == "needs-human":
+            cmd = ["feedback", job_id]
+        elif stage == "needs-info":
+            cmd = ["answer", job_id]
+        else:
+            raise ActionError("this job isn't waiting on you")
+    else:
+        raise ActionError("unknown action")
+    env = {**os.environ, "FACTORY_ACTOR": (viewer or {}).get("login", "")}
+    argv = [sys.executable, str(root / "factory" / "bin" / "job")] + cmd
+    if action == "accept":
+        (jdir / "runs").mkdir(exist_ok=True)
+        log = open(jdir / "runs" / "accept.log", "w")
+        proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.PIPE, stdout=log,
+                                stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        proc.stdin.write(text)
+        proc.stdin.close()
+        return {"ok": True, "message": f"Merging PR #{job['pr']}: syncing it with the base branch, "
+                                       "running the gate, then merging. The card moves when it's done."}
+    try:
+        res = subprocess.run(argv, cwd=root, env=env, input=text, capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        raise ActionError("factory/bin/job took too long; check the job with /factory")
+    if res.returncode != 0:
+        raise ActionError((res.stderr or res.stdout).strip().splitlines()[-1] if (res.stderr or res.stdout).strip()
+                          else "factory/bin/job refused")
+    done = {"reject": "Rejected. " + ("The PR is closed and the" if job.get("pr") else "The") + " issue is left open.",
+            "feedback": "Sent to the builder. The next round starts when the factory runs (/factory run).",
+            "answer": "Answer posted on the issue. Intake runs again when the factory runs (/factory run)."}
+    return {"ok": True, "message": done[cmd[0]], "output": res.stdout.strip()[-500:]}
+
+
+def start_tailnet(board, args):
+    """With the tailnet plugin on, also listen where Tailscale Serve sends phone
+    traffic. Only on 127.0.0.1: Tailscale is the only way in from outside."""
+    if args.get("--here") or args.get("--no-tailnet"):
+        return
+    plugin = load_tailnet()
+    if plugin is None:
+        return
+    cfg = plugin.load()
+    if not cfg["enabled"]:
+        return
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", int(cfg["port"])), make_handler(board, tailnet=plugin))
+    except OSError as e:
+        print(f"phone view: can't listen on 127.0.0.1:{cfg['port']}: {e.strerror} "
+              "(is another board running?)", file=sys.stderr)
+        return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    board.tailnet_listening = True
+    allow = ", ".join(cfg["allow"]) or "nobody yet"
+    print(f"phone view on your tailnet (factory/plugins/tailnet status for the address); allowed: {allow}")
+
+
+def serve(args):
+    registry = Registry()
+    only = HERE if args.get("--here") else None
+    if only and not is_install(only):
+        die(f"{only} has no factory installed")
+    board = Board(registry, only=only, auto_scan=not args.get("--no-scan"))
+    projects = board.projects()
+    host, port = args.get("--host", "127.0.0.1"), int(args.get("--port", 8700))
+    try:
+        server = ThreadingHTTPServer((host, port), make_handler(board))
+    except OSError as e:
+        die(f"can't listen on {host}:{port}: {e.strerror} (try --port)")
+    shown = "localhost" if host in {"127.0.0.1", "0.0.0.0", "::"} else host
+    what = "this project's board" if only else f"the main board, {len(projects)} project(s)"
+    print(f"{what}: http://{shown}:{port}/")
+    for p in projects:
+        print(f"  {p['name']:<24} {p['path']}")
+    if not projects:
+        print("  no projects yet: install the factory in one, or run factory/bin/board scan DIR")
+    start_tailnet(board, args)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+
+
+# ---- Commands ---------------------------------------------------------------
+
+
+def cmd_add(args, quiet=False):
+    paths = args or [str(HERE)]
+    bad = [p for p in paths if not is_install(Path(p).expanduser().resolve())]
+    if bad:
+        die("no factory installed in: " + ", ".join(bad))
+    new = Registry().add(paths)
+    if not quiet:
+        for p in paths:
+            p = str(Path(p).expanduser().resolve())
+            print(f"{'added' if p in new else 'already listed'}: {p}")
+
+
+def cmd_list():
+    infos = project_infos(Registry())
+    if not infos:
+        print(f"no projects in {LIST} yet")
+    for p in infos:
+        print(f"{p['name']:<24} {p['path']}" + ("" if p["ok"] else "   (no factory there any more)"))
+
+
+def cmd_scan(roots):
+    found = scan(roots or [Path.home()])
+    reg = Registry()
+    new = reg.add(found, found=True)
+    listed = {p["path"] for p in reg.read()}
+    for p in found:
+        print(f"{'added' if p in new else 'listed' if p in listed else 'skipped (you removed it)'}: {p}")
+    print(f"{len(found)} install(s) found, {len(new)} new")
+
+
+def main(argv):
+    if argv and argv[0] in {"-h", "--help", "help"}:
+        print(__doc__.strip())
+        return
+    cmd = argv[0] if argv and not argv[0].startswith("-") else "serve"
+    rest = argv[1:] if cmd != "serve" or (argv and argv[0] == "serve") else argv
+    if cmd == "add":
+        quiet = "--quiet" in rest
+        return cmd_add([a for a in rest if a != "--quiet"], quiet=quiet)
+    if cmd == "remove":
+        if len(rest) != 1:
+            die("usage: factory/bin/board remove NAME")
+        if not Registry().remove(rest[0]):
+            die(f"no project called {rest[0]!r} on the list (see factory/bin/board list)")
+        print(f"removed {rest[0]}")
+        return
+    if cmd == "list":
+        return cmd_list()
+    if cmd == "scan":
+        return cmd_scan(rest)
+    if cmd != "serve":
+        die(f"unknown command {cmd!r}\n\n{__doc__.strip()}")
+    args = {}
+    while rest:
+        a = rest.pop(0)
+        if a in {"--here", "--no-scan", "--no-tailnet"}:
+            args[a] = True
+        elif a in {"--port", "--host"} and rest:
+            args[a] = rest.pop(0)
+        else:
+            die(f"bad argument {a}\n\n{__doc__.strip()}")
+    serve(args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

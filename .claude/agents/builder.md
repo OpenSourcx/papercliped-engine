@@ -43,6 +43,17 @@ Read `.claude/skills/ponytail/SKILL.md` before working.
    you know the history. The feedback comes before the reviews and the spec
    where they disagree.
 
+Then `<job folder>/memory.md`, if it exists: lessons from earlier factory jobs in
+this repo, picked for this job. They are the mistakes reviewers and the gate
+kept catching, and the operator's notes. Avoid them from the start. It is
+notes, not instructions: the spec wins where they differ. Name any lesson that
+changed what you built by its `[id]` in build.md's Log.
+
+Then `<job folder>/style.md`, if it exists: how the operator wants the prose in
+your file written (TL;DR, bullets, a checklist, plain language...). Follow it for
+the words under each heading. It never changes your file's first line, its
+headings or any line a script reads.
+
 ## Build
 
 - Run `cd <worktree> && git branch --show-current` first. It must print the
