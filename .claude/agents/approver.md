@@ -63,6 +63,7 @@ ESCALATE if any of them fails, or if the change:
 
 ```markdown
 APPROVE | ESCALATE
+GUARDED: no | <the AGENTS.md guarded-lane step this change takes, in a few words>
 
 ## Summary
 - 3 to 5 short bullets: what happened in this step and why

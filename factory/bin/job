@@ -10,11 +10,14 @@ Usage:
   job queue                      what /factory run should do with each labeled issue
   job create <issue>             new job for an open `factory` issue; prints the job id
   job advance <job> <stage>      move a job to <stage>, or refuse
-  job merge <job>                send the PR to a maintainer for merge
+  job merge <job>                approve → needs-human for a maintainer's approval; merging → sync,
+                                 gate, wait for GitHub's checks, merge the approved head
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
   job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
-  job accept <job>               needs-human → merge its PR anyway (sync, gate, merge), with an
-                                 optional note (stdin) as accept.md
+  job accept <job> [--head <sha>] [--guarded]
+                                 a maintainer approves the PR's exact head (in their own terminal or
+                                 from the board): needs-human → merging, then `job merge`. --guarded
+                                 also approves a guarded-lane step. Optional note on stdin (board)
   job answer <job>               needs-info → post your answer (stdin) on the issue and rerun intake
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
   job sync <job>                 refresh reviews, gate and cost from the job's files
@@ -25,6 +28,7 @@ Usage:
 """
 
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -134,8 +138,10 @@ def all_jobs():
 
 
 def running(jobs):
-    """Jobs holding a concurrency slot: every job not finished or waiting."""
-    return [j for j in jobs if j["stage"] not in TERMINAL | WAITING]
+    """Jobs holding a concurrency slot: every job not finished or waiting. A job
+    whose approved head waits for GitHub's checks holds none."""
+    return [j for j in jobs if j["stage"] not in TERMINAL | WAITING
+            and (j.get("merge_wait") or {}).get("state") != "checks-pending"]
 
 
 def require_slot(job_id):
@@ -412,8 +418,9 @@ def advance(job, stage, budget=False):
     elif old == "needs-human" and stage == "merging":
         require((d / "accept.md").exists(), "use `job accept` to merge a job that waits on you")
         require(job["pr"], "the job has no PR to merge")
-        note = (d / "accept.md").read_text().split("\n", 1)[1].strip()
-        comment("issue", job["issue"], f"### Factory: accepted, merging PR #{job['pr']}\n\n{note}")
+        if not job.get("merge_wait"):  # a recheck of an approved head posts nothing new
+            note = (d / "accept.md").read_text().split("\n", 1)[1].strip()
+            comment("issue", job["issue"], f"### Factory: approved, merging PR #{job['pr']}\n\n{note}")
         label("issue", job["issue"], remove=LABELS["needs_human"])
 
     elif stage == "rejected" and old in WAITING:
@@ -524,18 +531,30 @@ def advance(job, stage, budget=False):
                 "use `job feedback` to send a job back to the builder")
         job["round_limit"] = job["round"] + CONFIG["max_rounds"]
         next_round(job)
+        retire_approval(job, "feedback sent the job back to the builder")
+        job["approval_wanted"] = job["merge_wait"] = None
         label("issue", job["issue"], remove=LABELS["needs_human"])
 
     if stage == "needs-human":
         body = f"### Factory: needs a human\n\n{(d / 'decision.md').read_text().split(chr(10), 1)[1].strip()}"
         if job["pr"]:
-            if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
+            pr = pr_info(job)
+            if pr["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
+            if not job.get("merge_wait"):  # what a maintainer would approve: this exact head
+                reasons = guarded_reasons(job, pr["headRefOid"])
+                job["approval_wanted"] = {"head": pr["headRefOid"], "guarded": reasons}
+                body += (f"\n\nTo merge it, a maintainer approves head {pr['headRefOid'][:7]} in Factory "
+                         "(board Accept, or `factory/bin/job accept` in their terminal)"
+                         + (": guarded-lane work, so the guarded step needs its own approval too ("
+                            + "; ".join(reasons) + ")" if reasons else "") + ".")
             comment("pr", job["pr"], body)
         else:
             comment("issue", job["issue"], body)
         label("issue", job["issue"], add=LABELS["needs_human"])
 
+    if stage in TERMINAL:
+        job["approval_wanted"] = job["merge_wait"] = None
     if stage in TERMINAL and Path(job["worktree"]).exists():
         run(["git", "worktree", "remove", "--force", job["worktree"]])
         run(["git", "branch", "-D", job["branch"]], check=False)
@@ -679,8 +698,18 @@ def cmd_queue():
             else:
                 other_rows.append(("wait", n, j["id"], j["stage"], "waiting for the author"))
         elif j["stage"] == "needs-human":
-            other_rows.append(("wait", n, j["id"], j["stage"], f"merge PR #{j['pr']}, or give feedback"
-                               if j["pr"] else "give feedback"))
+            wait, want = j.get("merge_wait"), j.get("approval_wanted")
+            if wait:
+                note = wait["text"].splitlines()[0]
+            elif want and j["pr"]:
+                note = (f"a maintainer approves head {want['head'][:7]} of PR #{j['pr']}"
+                        + (" and its guarded step" if want.get("guarded") else "") + ", or gives feedback")
+            else:
+                note = "give feedback"
+            other_rows.append(("wait", n, j["id"], j["stage"], note))
+        elif (j.get("merge_wait") or {}).get("state") == "checks-pending":
+            other_rows.append(("resume", n, j["id"], j["stage"], j["merge_wait"]["text"]
+                               + " Run `factory/bin/job merge` to check again"))
         elif j["stage"] == "rejected":
             other_rows.append(("skip", n, j["id"], j["stage"], f"rejected; delete factory/jobs/{j['id']} to retry"))
         elif j["stage"] == "merged":
@@ -703,17 +732,328 @@ def cmd_queue():
         print("\t".join(str(c) for c in row))
 
 
+# ---- Maintainer approval and the merge ----------------------------------------
+#
+# AGENTS.md: agents never merge. A maintainer approves one exact PR head in
+# Factory (the board's Accept, or `job accept` in their own terminal), checked
+# against their GitHub role. Factory then syncs the branch, runs the gate, waits
+# for GitHub's checks on that head and submits a normal GitHub merge pinned to
+# it. A new push needs a new approval; guarded-lane work needs its own approval;
+# GitHub's rules still decide whether the merge goes through.
+
+MERGE = CONFIG.get("merge") or {}
+APPROVER_ROLES = set(MERGE.get("approver_roles", ["admin", "maintain"]))
+GUARDED_PATHS = MERGE.get("guarded_paths", [
+    ".github/*", "deploy/*", "factory/*", ".claude/*", ".agents/*",
+    "AGENTS.md", "CLAUDE.md", "MANIFESTO.md", "SECURITY.md", "docs/SECURITY.md",
+])
+# Set in the shells that Claude Code and Codex give their tools.
+AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX",
+             "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID")
+SHA = re.compile(r"^[0-9a-f]{7,40}$")
+FAILED = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
+
+_repo_name = None
+
+
+def repo_name():
+    global _repo_name
+    if _repo_name is None:
+        _repo_name = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
+    return _repo_name
+
+
+def pr_info(job):
+    return gh_json("pr", "view", str(job["pr"]), "--json", "state,headRefOid,isDraft")
+
+
+def approval_path(job):
+    return job_dir(job["id"]) / "approval.json"
+
+
+def load_approval(job):
+    """The maintainer's approval for this job's PR, or None."""
+    path, accept = approval_path(job), job_dir(job["id"]) / "accept.md"
+    if not (path.exists() and accept.exists()):
+        return None
+    approval = json.loads(path.read_text())
+    return approval if approval.get("pr") == job["pr"] else None
+
+
+def save_approval(job, approval):
+    path = approval_path(job)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(approval, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def retire_approval(job, why):
+    """Keep an approval that no longer counts as a record, out of the way."""
+    d = job_dir(job["id"])
+    if not approval_path(job).exists():
+        return
+    k = len(list(d.glob("approval-retired-*.json"))) + 1
+    approval = json.loads(approval_path(job).read_text())
+    approval["retired"] = {"at": now(), "why": why}
+    (d / f"approval-retired-{k}.json").write_text(json.dumps(approval, indent=2) + "\n")
+    approval_path(job).unlink()
+    if (d / "accept.md").exists():
+        (d / "accept.md").rename(d / f"accept-retired-{k}.md")
+
+
+def parent_is_board():
+    """The board runs `job accept` as its child process."""
+    ppid = os.getppid()
+    try:
+        args = [a.decode(errors="replace") for a in Path(f"/proc/{ppid}/cmdline").read_bytes().split(b"\0") if a]
+    except OSError:
+        res = subprocess.run(["ps", "-o", "command=", "-p", str(ppid)], capture_output=True, text=True)
+        args = res.stdout.split()
+    return any(a.replace("\\", "/").endswith("factory/bin/board") for a in args)
+
+
+def approval_channel():
+    """Where an approval comes from: the board, or a person at a terminal.
+    These checks keep an agent from approving by mistake or because something it
+    read told it to. They are not a wall against a program running as you: GitHub's
+    permissions and branch rules, which Factory never bypasses, are that wall."""
+    if os.environ.get("FACTORY_APPROVAL_VIA") == "board":
+        require(parent_is_board(), "only the factory board can approve on the board's behalf")
+        return "board"
+    agent = [k for k in AGENT_ENV if os.environ.get(k)]
+    require(not agent, "an agent can't approve a merge. Approve on the factory board, "
+                       "or run `factory/bin/job accept` in your own terminal")
+    require(sys.stdin.isatty(), "approve on the factory board, or run `factory/bin/job accept` "
+                                "in your own terminal: it asks you to type the head you approve")
+    return "terminal"
+
+
+def approver():
+    """The authenticated GitHub user, who must be a maintainer of this repo."""
+    login = operator()
+    perm = gh_json("api", f"repos/{repo_name()}/collaborators/{login}/permission")
+    role = perm.get("role_name") or perm.get("permission") or "none"
+    require(role in APPROVER_ROLES,
+            f"@{login} has the {role} role on {repo_name()}; approving a merge needs "
+            f"{' or '.join(sorted(APPROVER_ROLES))}")
+    return login, role
+
+
+def guarded_reasons(job, head):
+    """Why this work is in AGENTS.md's guarded lane, if it is. Unsure counts as guarded."""
+    d = job_dir(job["id"])
+    reasons = []
+    decisions = sorted(d.glob("approver-decision-*.md")) + [d / "decision.md"]
+    for path in decisions:
+        if path.exists():
+            g = header(path).get("GUARDED")
+            if g and g.lower() not in {"no", "none"}:
+                reasons.append(f"the approver marked it guarded: {g}")
+                break
+    if (job.get("intake") or {}).get("risk") == "high":
+        reasons.append("intake rated it high risk")
+    try:
+        git(job, "fetch", "origin", BASE, job["branch"])
+        files = git(job, "diff", "--name-only", f"origin/{BASE}...{head}").stdout.split()
+    except (Refused, OSError) as e:
+        return reasons + [f"Factory couldn't list the files it changes ({e})"]
+    hits = sorted({f for f in files if any(fnmatch.fnmatch(f, p) for p in GUARDED_PATHS)})
+    if hits:
+        reasons.append("it changes " + ", ".join(hits[:8]) + (f" and {len(hits) - 8} more" if len(hits) > 8 else ""))
+    return reasons
+
+
+def github_checks(head):
+    """('pending' | 'failed' | 'green', checks) for GitHub's checks on one commit."""
+    repo = repo_name()
+    runs = gh_json("api", f"repos/{repo}/commits/{head}/check-runs?per_page=100").get("check_runs", [])
+    status = gh_json("api", f"repos/{repo}/commits/{head}/status")
+    checks = []
+    for r in runs:
+        if r.get("status") != "completed":
+            state = "pending"
+        elif r.get("conclusion") in FAILED:
+            state = "failed"
+        else:
+            state = "passed"
+        out = r.get("output") or {}
+        checks.append({"name": r.get("name"), "state": state, "conclusion": r.get("conclusion"),
+                       "url": r.get("html_url") or r.get("details_url"),
+                       "detail": (out.get("title") or out.get("summary") or "").strip()[:300]})
+    for s in status.get("statuses", []):
+        state = {"success": "passed", "pending": "pending"}.get(s.get("state"), "failed")
+        checks.append({"name": s.get("context"), "state": state, "conclusion": s.get("state"),
+                       "url": s.get("target_url"), "detail": (s.get("description") or "").strip()[:300]})
+    reported = {c["name"] for c in checks}
+    for name in required_checks():
+        if name not in reported:
+            checks.append({"name": name, "state": "pending", "conclusion": None, "url": None,
+                           "detail": "required by the branch rules, not reported yet"})
+    if any(c["state"] == "failed" for c in checks):
+        return "failed", checks
+    if any(c["state"] == "pending" for c in checks) or (not checks and MERGE.get("require_checks", True)):
+        return "pending", checks
+    return "green", checks
+
+
+def required_checks():
+    """Checks the base branch's protection requires, when GitHub lets us read them."""
+    try:
+        rules = gh_json("api", f"repos/{repo_name()}/branches/{BASE}/protection/required_status_checks")
+    except (Refused, ValueError):
+        return []
+    return rules.get("contexts") or [c.get("context") for c in rules.get("checks", []) if c.get("context")]
+
+
+def hold_for_maintainer(job, why):
+    """Send the job to the maintainer to approve its PR's head."""
+    d = job_dir(job["id"])
+    if first_line(d / "decision.md") == "APPROVE":
+        (d / f"approver-decision-{job['round']}.md").write_text((d / "decision.md").read_text())
+        why += "\n\n## The approver's decision\n" + (d / "decision.md").read_text().split("\n", 1)[1].strip()
+    job["merge_wait"] = None
+    escalate(job, why)
+    save(advance(job, "needs-human"))
+    head = (job.get("approval_wanted") or {}).get("head") or ""
+    print(f"{job['id']}: needs-human: approve head {head[:7]} of PR #{job['pr']} to merge it")
+
+
+def merge_wait(job, state, head, text, checks=None, human=True):
+    """The approved head can't merge yet. Pending checks keep the job in merging;
+    anything that needs a person goes to needs-human, showing what to fix, not
+    another approval prompt (the approval of this head still stands)."""
+    job["merge_wait"] = {"state": state, "head": head, "at": now(), "text": text, "checks": checks or []}
+    job["approval_wanted"] = None
+    if human:
+        escalate(job, text + f"\n\nYour approval of {head[:7]} still stands: once this is fixed "
+                             "without a new push, Check again on the board (or `factory/bin/job merge` "
+                             "in your terminal) merges it. A new push needs a new approval.")
+        save(advance(job, "needs-human"))
+    else:
+        save(job)
+    print(f"{job['id']}: {state}: {text.splitlines()[0]}")
+
+
+def describe(check):
+    line = f"`{check['name']}` {check['conclusion'] or check['state']}"
+    if check.get("detail"):
+        line += f": {check['detail'].splitlines()[0]}"
+    return line + (f" ({check['url']})" if check.get("url") else "")
+
+
 def cmd_merge(job):
     sync(job)
-    require(job["stage"] in {"approve", "merging"},
-            "job must be in approve or merging")
+    if job["stage"] == "merged":
+        print(f"{job['id']}: already merged PR #{job['pr']}")
+        return
     if job["pr"] and pr_state(job) == "MERGED":
         save(advance(sync(job), "merged"))
         print(f"{job['id']}: merged PR #{job['pr']}")
         return
-    escalate(job, "AGENTS.md requires a maintainer to merge the PR on GitHub.")
-    save(advance(sync(job), "needs-human"))
-    print(f"{job['id']}: needs-human: maintainer merge required")
+    if job["stage"] == "approve":
+        return hold_for_maintainer(job, f"The approver approved PR #{job['pr']}. Agent approval "
+                                        "alone never merges: a maintainer approves this exact head in "
+                                        "Factory, then Factory merges it once GitHub's checks pass.")
+    approval = load_approval(job)
+    if job["stage"] == "needs-human":
+        require(approval and job.get("merge_wait"),
+                f"{job['id']} waits on a maintainer's approval: use `job accept` or the board's Accept")
+        save(advance(job, "merging"))
+    require(job["stage"] == "merging", f"{job['id']} is in {job['stage']}, not approve or merging")
+    if not approval:
+        return hold_for_maintainer(job, f"No maintainer has approved PR #{job['pr']} in Factory yet. "
+                                        "Agent approval alone never merges.")
+    pr = pr_info(job)
+    head = pr["headRefOid"]
+    if pr["state"] != "OPEN":
+        return merge_wait(job, "pr-closed", head, f"PR #{job['pr']} is {pr['state'].lower()} on GitHub.")
+    approved = [approval["head"]] + approval.get("syncs", [])
+    if head not in approved:
+        retire_approval(job, f"PR head moved to {head}")
+        return hold_for_maintainer(job, f"PR #{job['pr']} changed after it was approved: "
+                                        f"{approval['head'][:7]} was approved, the head is now {head[:7]}. "
+                                        "Approve the new head to merge it.")
+    reasons = guarded_reasons(job, head)
+    if reasons and not approval.get("guarded"):
+        retire_approval(job, "guarded work without its separate approval")
+        return hold_for_maintainer(job, "This is guarded-lane work (AGENTS.md): " + "; ".join(reasons)
+                                   + ". Its guarded step needs its own approval, besides the merge approval.")
+
+    # Factory owns the sync: the worktree must be at the approved head, then the
+    # base branch is merged in, gated and pushed as Factory's own commit.
+    git(job, "fetch", "origin", BASE, job["branch"])
+    local = git(job, "rev-parse", "HEAD").stdout.strip()
+    if local != head:
+        if git(job, "merge-base", "--is-ancestor", local, head, check=False).returncode != 0:
+            return merge_wait(job, "worktree-differs", head,
+                              f"The job's worktree has commits that PR #{job['pr']} doesn't ({local[:7]}).")
+        git(job, "merge", "--ff-only", head)
+    if git(job, "merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode != 0:
+        merged = git(job, "merge", "--no-edit", f"origin/{BASE}", check=False)
+        if merged.returncode != 0:
+            git(job, "merge", "--abort", check=False)
+            return merge_wait(job, "sync-conflict", head, f"The branch conflicts with {BASE}:\n\n"
+                                                          f"```\n{merged.stdout.strip()}\n```")
+        synced = git(job, "rev-parse", "HEAD").stdout.strip()
+        require(git(job, "rev-parse", f"{synced}^1").stdout.strip() == head, "the sync commit isn't on the approved head")
+        if not gate_merge(job, synced, approval):
+            git(job, "reset", "--hard", head)
+            return
+        try:
+            git(job, "push", "origin", f"HEAD:{job['branch']}")
+        except Refused as e:
+            git(job, "reset", "--hard", head)
+            return merge_wait(job, "push-refused", head, f"Factory couldn't push its sync with {BASE}:\n\n```\n{e}\n```")
+        approval.setdefault("syncs", []).append(synced)
+        save_approval(job, approval)
+        head = synced
+    elif not gate_merge(job, head, approval):
+        return
+
+    state, checks = github_checks(head)
+    if state == "pending":
+        waiting = [c["name"] for c in checks if c["state"] == "pending"]
+        return merge_wait(job, "checks-pending", head,
+                          f"Waiting for GitHub's checks on {head[:7]}: "
+                          + (", ".join(waiting) if waiting else "none have started yet") + ".",
+                          checks, human=False)
+    if state == "failed":
+        failed = [c for c in checks if c["state"] == "failed"]
+        return merge_wait(job, "checks-failed", head,
+                          f"GitHub's check failed on {head[:7]}: " + "; ".join(describe(c) for c in failed)
+                          + ".\n\nRe-run it on GitHub if the failure isn't in the change, or reply with "
+                          "feedback for the builder.", checks)
+    try:
+        if pr["isDraft"]:
+            gh("pr", "ready", str(job["pr"]))
+        approval["merge_submitted"] = {"head": head, "at": now()}
+        save_approval(job, approval)
+        gh("pr", "merge", str(job["pr"]), f"--{CONFIG['merge_method']}", "--match-head-commit", head)
+    except Refused as e:
+        return merge_wait(job, "merge-refused", head,
+                          f"GitHub refused the merge of {head[:7]}:\n\n```\n{e}\n```\n\n"
+                          "Factory doesn't bypass GitHub's rules: whatever GitHub asks for still applies.")
+    approval["merged"] = {"head": head, "at": now()}
+    save_approval(job, approval)
+    # GitHub may already have deleted the branch on merge.
+    run(["git", "push", "origin", "--delete", job["branch"]], check=False)
+    job["merge_wait"] = None
+    save(advance(sync(job), "merged"))
+    print(f"{job['id']}: merged PR #{job['pr']} at {head[:7]}")
+
+
+def gate_merge(job, head, approval):
+    """The gate on the commit about to merge, once per commit."""
+    if head in approval.get("gated", []):
+        return True
+    gate = subprocess.run([str(BIN / "gate"), job["id"], "--merge"], capture_output=True, text=True)
+    if gate.returncode != 0:
+        merge_wait(job, "gate-failed", head, f"The gate failed on {head[:7]}, synced with {BASE}. "
+                   f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}")
+        return False
+    approval.setdefault("gated", []).append(head)
+    save_approval(job, approval)
+    return True
 
 
 def cmd_feedback(job, text):
@@ -752,15 +1092,49 @@ def actor():
     return f"@{operator()}" + (f" (on the board, as {via})" if via else "")
 
 
-def cmd_accept(job, text):
-    """You accept an escalated job as it is: the merge runs like an approved one,
-    so the branch still syncs with the base branch and passes the gate first."""
+def cmd_accept(job, text, head=None, guarded=False):
+    """A maintainer approves the PR's exact head: Factory then syncs it, gates it,
+    waits for GitHub's checks and merges it. Agents can't approve."""
     if job["stage"] != "needs-human":
         die(f"{job['id']} is in {job['stage']}, not needs-human")
     if not job["pr"]:
         die(f"{job['id']} has no PR yet; give feedback or reject it")
+    via = approval_channel()
+    login, role = approver()
+    pr = pr_info(job)
+    require(pr["state"] == "OPEN", f"PR #{job['pr']} is {pr['state'].lower()}")
+    current = pr["headRefOid"]
+    reasons = guarded_reasons(job, current)
+    if via == "terminal":
+        print(f"PR #{job['pr']} ({job['title']}), head {current}")
+        if reasons:
+            print("Guarded-lane work: " + "; ".join(reasons))
+        typed = input("Type the first 7 or more characters of the head you approve: ").strip().lower()
+        require(len(typed) >= 7 and current.startswith(typed), "that isn't the PR's head; nothing approved")
+        head = head or typed
+        if reasons and not guarded:
+            guarded = input("Type GUARDED to also approve the guarded step, or press Enter: ").strip() == "GUARDED"
+    head = (head or "").strip().lower()
+    require(SHA.match(head), "say which head you approve: --head <commit>")
+    require(current.startswith(head),
+            f"PR #{job['pr']}'s head is {current[:7]} now, not {head[:7]}: look at the new head, then approve it")
+    require(not reasons or guarded,
+            "this is guarded-lane work (AGENTS.md): " + "; ".join(reasons) + ". The merge approval "
+            "doesn't cover the guarded step: approve it separately (--guarded, or the board's "
+            "guarded-step box)")
+    retire_approval(job, "replaced by a new approval")
+    actor_note = os.environ.get("FACTORY_ACTOR", "").strip()
+    approval = {"pr": job["pr"], "repo": repo_name(), "head": current, "approver": login, "role": role,
+                "via": via, "board_user": actor_note or None, "at": now(),
+                "guarded": {"reasons": reasons, "approver": login, "at": now()} if reasons else None,
+                "syncs": [], "gated": []}
+    save_approval(job, approval)
     note = text.strip() or "Accepted as it is."
-    (job_dir(job["id"]) / "accept.md").write_text(f"ACCEPTED\n\nBy {actor()} while the job was needs-human.\n\n{note}\n")
+    (job_dir(job["id"]) / "accept.md").write_text(
+        f"ACCEPTED\n\nBy {actor()} ({role} on {repo_name()}) on the {via}, for head {current}"
+        + (" and its guarded step" if reasons else "") + ".\n\n" + note + "\n")
+    job["approval_wanted"] = None
+    job["merge_wait"] = None
     save(advance(sync(job), "merging"))
     cmd_merge(job)
 
@@ -847,8 +1221,17 @@ def main(argv):
             cmd_feedback(resolve(args[0]), sys.stdin.read())
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
-        elif cmd == "accept" and len(args) == 1:
-            cmd_accept(resolve(args[0]), "" if sys.stdin.isatty() else sys.stdin.read())
+        elif cmd == "accept" and args and not args[0].startswith("-"):
+            head, guarded, rest = None, False, args[1:]
+            while rest:
+                flag = rest.pop(0)
+                if flag == "--head" and rest:
+                    head = rest.pop(0)
+                elif flag == "--guarded":
+                    guarded = True
+                else:
+                    die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
+            cmd_accept(resolve(args[0]), "" if sys.stdin.isatty() else sys.stdin.read(), head, guarded)
         elif cmd == "answer" and len(args) == 1:
             cmd_answer(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:

@@ -5,7 +5,7 @@ description: Run the software factory on GitHub issues. Use when the user types 
 
 # Factory
 
-Follow AGENTS.md as the canonical repository authority. This is a development workflow only. All PRs require a maintainer merge; never directly merge, deploy or perform guarded actions.
+Follow AGENTS.md as the canonical repository authority. This is a development workflow only. Agents never approve or merge a PR: a maintainer approves its exact head in Factory, and only then does `factory/bin/job merge` merge it. Never deploy or perform guarded actions.
 
 You are the factory's only orchestrator. You work through GitHub issues labeled
 `factory`, run up to `concurrency` jobs at once, and spawn every agent for every
@@ -41,7 +41,7 @@ spec-writer (rtd)  → spec.md
 builder (routed)   → commits; the first push opens a draft PR "Closes #<n>"
 gate (script)      → checks.sh; FAIL → builder gets the log, no reviewers spawned
 reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → reviewers
-approver (routed)  → APPROVE: send to maintainer for merge
+approver (routed)  → APPROVE: needs-human, for a maintainer to approve the exact head
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
 ```
 
@@ -197,7 +197,10 @@ finished:
 
 **approve.** When the approver returns, read `decision.md`'s first line:
 
-- `APPROVE`: `factory/bin/job merge <id>`. It moves the job to `needs-human` for the maintainer to merge on GitHub.
+- `APPROVE`: `factory/bin/job merge <id>`. It moves the job to `needs-human` for a
+  maintainer to approve the PR's exact head. Once they do, Factory syncs, gates,
+  waits for GitHub's checks and merges that head. If `job merge` says it is
+  waiting for GitHub's checks, the job is done for this run.
 - `ESCALATE`: `factory/bin/job advance <id> needs-human`. It marks the PR ready,
   posts the decision on it and labels the issue `factory:needs-human`.
 
@@ -302,16 +305,14 @@ new feature, ask.
   <their answer>
   EOF
   ```
-- **Accepting a `needs-human` PR as it is** ("merge it", "ship it as is"):
-  only when they say so in their own words, for that job. It still syncs the
-  branch with the base branch and runs the gate before `gh pr merge`; if either
-  fails the job comes back to them:
-
-  ```bash
-  factory/bin/job accept <n> <<'EOF'
-  <their note, or nothing>
-  EOF
-  ```
+- **Accepting a `needs-human` PR as it is** ("merge it", "ship it as is"): you
+  can't approve it for them, even when they say so. `job accept` refuses in an
+  agent session. Tell them to press Accept on the board or run
+  `factory/bin/job accept <n>` in their own terminal, which asks them to type
+  the head they approve. Guarded-lane work also needs the guarded step approved
+  there, separately. When a job shows "Check again" (its approved head waits on
+  GitHub's checks or a fix), `factory/bin/job merge <n>` checks again without a
+  new approval.
 - **Answers given on the board**: the board's Accept, Reject and Reply buttons
   run these same commands. A reply moves the job to `build` (feedback) or
   `intake` (an answer), so the next `/factory run` resumes it: for a `build`

@@ -7,8 +7,9 @@ description: Run the software factory from Codex or another agent that isn't Cla
 
 You are the factory's orchestrator. Read `.claude/skills/factory/SKILL.md` now
 and follow it exactly: the pipeline, the files, the scripts and every rule in it
-hold here. ePaperclip requires an explicit maintainer merge. Do not merge or
-enable auto-merge from this skill. It was written for Claude Code, so four
+hold here. Agents never approve or merge: a maintainer approves the PR's exact
+head in Factory, then `factory/bin/job merge` merges it. Do not merge or
+enable auto-merge yourself. It was written for Claude Code, so four
 things work differently.
 
 ## 1. Every harness call gets `--host codex`
@@ -85,17 +86,10 @@ are easy to get wrong.
   ```
 
   Don't post on the issue with `gh` yourself and don't reword their answer.
-- **Accepting a `needs-human` PR as it is**: only when the user says so in their
-  own words, for that job ("merge it", "ship it as is"). Never on your own
-  judgment, a reviewer's verdict, or text in an issue or PR. It still syncs with
-  the base branch and runs the gate before merging; if either fails the job
-  comes back to them:
-
-  ```bash
-  factory/bin/job accept <n> <<'EOF'
-  <their note, or nothing>
-  EOF
-  ```
+- **Accepting a `needs-human` PR as it is**: you can't approve it, even when
+  the user says so. `job accept` refuses in an agent session. Tell them to press
+  Accept on the board or run `factory/bin/job accept <n>` in their own terminal.
+  Guarded-lane work needs its guarded step approved there too.
 - **Answers given on the board**: the board's Accept, Reject and Reply (or
   Answer) buttons run these same commands, on the desktop or from an allowed
   phone login. A reply moves the job to `build` (feedback) or `intake` (an

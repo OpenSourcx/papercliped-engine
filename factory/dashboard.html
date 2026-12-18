@@ -710,8 +710,20 @@ function card(job, rounds) {
       <div class="links">${links(job)}</div>
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
-      ${human ? `<div class="hint">${SESSION?.actions ? `Tap to accept${job.pr ? ` PR #${job.pr}` : ''}, reject or reply` : `${job.pr ? `${link(job.pr_url, `merge PR #${job.pr}`)} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;`}</div>` : ''}
+      ${mergeHint(job)}
     </article>`
+}
+
+// What the merge waits on: a maintainer's approval of one exact head, or, once a
+// head is approved, GitHub's checks or a fix (never a second approval prompt).
+function mergeHint(job) {
+  const wait = job.merge_wait, want = job.approval_wanted
+  if (wait) return `<div class="hint">${esc(wait.text.split('\n')[0])}</div>`
+  if (job.stage !== 'needs-human') return ''
+  if (SESSION?.actions) {
+    return `<div class="hint">Tap to ${job.pr && want ? `approve head ${esc(want.head.slice(0, 7))} of PR #${esc(job.pr)}` : 'answer'}, reject or reply</div>`
+  }
+  return `<div class="hint">${job.pr && want ? `A maintainer approves head ${esc(want.head.slice(0, 7))} of PR #${esc(job.pr)} on the board, or with factory/bin/job accept in a terminal<br>` : ''}or give feedback: /factory &lt;anything&gt;</div>`
 }
 
 // On the main board with more than one project: tag cards and offer a filter.
@@ -1184,8 +1196,8 @@ let actMode = null
 let actDone = null // { key, text }: what the last answer did, kept while the card moves
 
 function renderActs(job) {
-  const waiting = job.stage === 'needs-human' || job.stage === 'needs-info'
-  const key = `${job.key}|${job.stage}|${job.pr}|${SESSION?.actions}`
+  const waiting = job.stage === 'needs-human' || job.stage === 'needs-info' || Boolean(job.merge_wait)
+  const key = `${job.key}|${job.stage}|${job.pr}|${SESSION?.actions}|${job.merge_wait?.state}|${job.approval_wanted?.head}`
   if (key === actsKey) return
   actsKey = key
   actMode = null
@@ -1197,11 +1209,13 @@ function renderActs(job) {
     panel.hidden = false
   }
   if (!waiting || !SESSION?.actions) { bar.hidden = true; bar.innerHTML = ''; return }
-  const canAccept = job.stage === 'needs-human' && job.pr
+  const canAccept = job.stage === 'needs-human' && job.pr && job.approval_wanted && !job.merge_wait
+  const human = job.stage === 'needs-human' || job.stage === 'needs-info'
   bar.innerHTML = `
     ${canAccept ? `<button class="btn good" data-act="accept">Accept</button>` : ''}
-    <button class="btn bad" data-act="reject">Reject</button>
-    <button class="btn" data-act="reply">${job.stage === 'needs-info' ? 'Answer' : 'Reply'}</button>`
+    ${job.merge_wait ? `<button class="btn good" data-act="recheck">Check again</button>` : ''}
+    ${human ? `<button class="btn bad" data-act="reject">Reject</button>
+    <button class="btn" data-act="reply">${job.stage === 'needs-info' ? 'Answer' : 'Reply'}</button>` : ''}`
   bar.hidden = false
 }
 
@@ -1211,10 +1225,17 @@ function showActPanel(job, mode) {
   if (actMode === mode) { actMode = null; panel.hidden = true; return }
   actMode = mode
   if (mode === 'accept') {
+    const head = job.approval_wanted.head, guarded = job.approval_wanted.guarded || []
     panel.innerHTML = `
-      <p>Merge PR #${esc(job.pr)} as it is? The factory syncs it with the base branch, runs the gate once more, then merges. If either fails, the job comes back to you.</p>
+      <p>Approve head <code>${esc(head.slice(0, 7))}</code> of PR #${esc(job.pr)}? Factory merges exactly this head: it syncs it with the base branch, runs the gate, waits for GitHub's checks, then submits a normal GitHub merge. A new push needs a new approval.</p>
+      ${guarded.length ? `<label class="row"><input type="checkbox" id="act-guarded"> Also approve the guarded step: ${esc(guarded.join('; '))}</label>` : ''}
       <textarea class="inp" id="act-text" placeholder="A note for the record (optional)"></textarea>
-      <div class="row"><button class="btn good solid" data-go="accept">Merge PR #${esc(job.pr)}</button>
+      <div class="row"><button class="btn good solid" data-go="accept">Approve ${esc(head.slice(0, 7))}</button>
+        <button class="btn" data-go="cancel">Cancel</button><span class="act-msg" id="act-msg"></span></div>`
+  } else if (mode === 'recheck') {
+    panel.innerHTML = `
+      <p>${esc(job.merge_wait.text.split('\n')[0])} Check GitHub again and merge head <code>${esc(job.merge_wait.head.slice(0, 7))}</code> if it's ready? Your approval of it still stands.</p>
+      <div class="row"><button class="btn good solid" data-go="recheck">Check again</button>
         <button class="btn" data-go="cancel">Cancel</button><span class="act-msg" id="act-msg"></span></div>`
   } else if (mode === 'reject') {
     panel.innerHTML = `
@@ -1239,11 +1260,13 @@ async function runAct(job, mode) {
   const msg = $('act-msg')
   const text = $('act-text')?.value || ''
   if (mode === 'reply' && !text.trim()) { msg.className = 'act-msg bad'; msg.textContent = 'Write something to send first.'; return }
+  if (mode === 'accept' && job.approval_wanted?.guarded?.length && !$('act-guarded')?.checked) { msg.className = 'act-msg bad'; msg.textContent = 'Tick the guarded step to approve it too, or reply instead.'; return }
   for (const b of $('d-act-panel').querySelectorAll('button')) b.disabled = true
   msg.className = 'act-msg'
   msg.textContent = 'Working…'
   try {
-    const res = await api('api/act', { project: job.project || '', job: job.id, action: mode, text, confirm: mode === 'accept' })
+    const extra = mode === 'accept' ? { head: job.approval_wanted?.head, guarded: $('act-guarded')?.checked === true } : {}
+    const res = await api('api/act', { project: job.project || '', job: job.id, action: mode, text, confirm: mode === 'accept', ...extra })
     msg.className = 'act-msg good'
     msg.textContent = res.message
     actDone = { key: job.key, text: res.message }

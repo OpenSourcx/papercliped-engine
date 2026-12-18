@@ -772,7 +772,19 @@ def run_action(board, data, viewer=None):
             raise ActionError("only a job that waits on you with a PR can be accepted")
         if data.get("confirm") is not True:
             raise ActionError("confirm the merge first")
-        cmd = ["accept", job_id]
+        if job.get("merge_wait"):
+            raise ActionError("this head is already approved: use Check again once it's fixed, or reply")
+        head = str(data.get("head") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", head):
+            raise ActionError("reload the board: approving needs the exact head you looked at")
+        guarded = (job.get("approval_wanted") or {}).get("guarded") or []
+        if guarded and data.get("guarded") is not True:
+            raise ActionError("this is guarded work: tick the box to approve the guarded step too, or reply instead")
+        cmd = ["accept", job_id, "--head", head] + (["--guarded"] if data.get("guarded") is True else [])
+    elif action == "recheck":
+        if not job.get("merge_wait"):
+            raise ActionError("this job has no approved head waiting to merge")
+        cmd = ["merge", job_id]
     elif action == "reject":
         if stage not in {"needs-human", "needs-info"}:
             raise ActionError("only a job that waits on you can be rejected")
@@ -789,16 +801,21 @@ def run_action(board, data, viewer=None):
     else:
         raise ActionError("unknown action")
     env = {**os.environ, "FACTORY_ACTOR": (viewer or {}).get("login", "")}
-    argv = [sys.executable, str(root / "factory" / "bin" / "job")] + cmd
     if action == "accept":
+        env["FACTORY_APPROVAL_VIA"] = "board"  # job checks that its parent really is this board
+    argv = [sys.executable, str(root / "factory" / "bin" / "job")] + cmd
+    if action in {"accept", "recheck"}:
         (jdir / "runs").mkdir(exist_ok=True)
-        log = open(jdir / "runs" / "accept.log", "w")
+        log = open(jdir / "runs" / f"{action}.log", "w")
         proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.PIPE, stdout=log,
                                 stderr=subprocess.STDOUT, text=True, start_new_session=True)
         proc.stdin.write(text)
         proc.stdin.close()
-        return {"ok": True, "message": f"Merging PR #{job['pr']}: syncing it with the base branch, "
-                                       "running the gate, then merging. The card moves when it's done."}
+        if action == "recheck":
+            return {"ok": True, "message": f"Checking PR #{job['pr']} again. The card moves when it's done."}
+        return {"ok": True, "message": f"Approved head {head[:7]} of PR #{job['pr']}. Factory syncs it, runs "
+                                       "the gate, waits for GitHub's checks, then merges. The card moves "
+                                       "when it's done."}
     try:
         res = subprocess.run(argv, cwd=root, env=env, input=text, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
