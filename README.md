@@ -8,7 +8,7 @@ It also includes **Pin**, an optional assistant and automation interface, and or
 
 ## Start here
 
-| If you want to. | Go to |
+| Task | Go to |
 | --- | --- |
 | Preview the console without a host | [Run the demo locally](CONTRIBUTING.md#preview-the-console) |
 | Install on a disposable Proxmox node | [Install guide and signing key](docs/INSTALL.md) |
