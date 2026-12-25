@@ -38,7 +38,9 @@ In the console open Workers, choose Add worker, pick the network (Tailscale reco
 The worker only connects out to the host's Fabric port (`EPC_FABRIC_LISTEN`, default 7843). The channel is Ed25519 authenticated, X25519 key-exchanged and ChaCha20-Poly1305 encrypted by itself, so any network works. Tailscale: install on both machines and join one tailnet. LAN: same subnet. Custom: set `EPC_FABRIC_PUBLIC_URL`.
 
 ## Scheduling and models
-Environment requirements (arch, tools, gpu, localModel, minFreeMemMb) and optional pinning to one worker pick the worker; shell slots and inference slots are separate. The worker's inference gate (loopback, `OLLAMA_HOST` is set for commands) lets one generation run at a time and queues the rest. Model choice is the agent's setting and is independent of where it runs.
+Environment requirements (arch, tools, gpu, localModel, minFreeMemMb, memoryMb) and optional pinning to one worker pick the worker; shell slots and inference slots are separate. The worker's inference gate (loopback, `OLLAMA_HOST` is set for commands) lets one generation run at a time and queues the rest. Model choice is the agent's setting and is independent of where it runs.
+
+Each job reserves a shell slot and memory before it starts: `memoryMb`, or at least 512 MiB. Both are freed only when the worker confirms that the job's commands have ended. `localModel` must be a model that passed the coding check on that worker: `epaperclip-worker install-aider`, then `epaperclip-worker qualify --model qwen2.5-coder:3b`, then refresh the worker's capabilities in the console. Details and limits: [Worker readiness](WORKER-READINESS.md).
 
 ## Security
 Per-worker Ed25519 identity (`identity.json`, 0600); host key pinned at pairing; revocation is durable and a revoked key can never reconnect; the worker never holds Papercliped, user OAuth or Proxmox credentials; the shell is not sandboxed (it is the service user on your own machine), workspaces separate files, not privileges. Run untrusted agents on a separate worker or user.

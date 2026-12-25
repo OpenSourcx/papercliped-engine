@@ -1,6 +1,6 @@
 # ePaperclip Worker Fabric
 
-Current worker setup, coding qualification, physical-memory reservations and the supported Linux boundary are specified in [Worker readiness](WORKER-READINESS.md). See [engine-agent handoff](WORKER-ENGINE-HANDOFF.md) for integration and physical-device acceptance.
+Current worker setup, coding qualification, physical-memory reservations and the supported Linux boundary are specified in [Worker readiness](WORKER-READINESS.md).
 
 Status: in implementation on branch `feat/worker-fabric`. This file is the contract the console, the docs and the
 tests are built from. Evidence labels used throughout: **implemented**, **locally tested**, **CI**, **live-engine
@@ -163,7 +163,7 @@ Capabilities = { os:{name,version}, arch, hostname, cpu:{model,cores}, memMb, gp
 Lease    = { id, workerId, companyId, agentId, runId, environmentId, workspace: string, state: "active"|"released"|"stopped"|"destroyed",
              createdAt, releasedAt?: number, agentName?: string }
 Pending  = { id, name, verification: "ABCD-EFGH", fingerprint, requestedAt, expiresAt, capabilities: Capabilities|null, remote: string }
-Requirements = { arch?: string, tools?: string[], gpu?: boolean, localModel?: string, minFreeMemMb?: number }
+Requirements = { arch?: string, tools?: string[], gpu?: boolean, localModel?: string, minFreeMemMb?: number, memoryMb?: number }
 Transport = { provider: "tailscale"|"lan"|"custom", label, available: boolean, recommended?: boolean, address?: string, detail: string }
 EnvView  = { id, companyId, name, workerId: string|null, requirements, agents: string[] }
 Audit    = { n, at, actor, action, workerId?, detail? }
@@ -184,9 +184,12 @@ POST /control/v1/leases/:id/workspace { mode?: "directory"|"worktree", repo?, re
 POST /control/v1/leases/:id/exec     { command, args?, cwd?, env?, stdin?, timeoutMs? }
                             -> 200 application/x-ndjson: {"ev":"out","stream":"stdout","data":"..."} ... {"ev":"exit","exitCode":0,"signal":null,"timedOut":false}
 POST /control/v1/leases/:id/release   { retain?: boolean }  -> { state }         (frees scheduler capacity only)
-POST /control/v1/leases/:id/stop      -> { state:"stopped" }                       (kills the lease's processes, keeps the workspace)
-POST /control/v1/leases/:id/destroy   -> { state:"destroyed" }                     (kills processes, removes the workspace and the lease)
+POST /control/v1/leases/:id/stop      -> { state:"stopped" } | 409 { code:"still_stopping" }     (kills the lease's processes, keeps the workspace)
+POST /control/v1/leases/:id/destroy   -> { state:"destroyed" } | 409 { code:"still_stopping" }   (kills processes, removes the workspace and the lease)
 ```
+
+`still_stopping` means the worker has not confirmed that the lease's commands ended. The slot and memory stay reserved, the
+host keeps trying, and asking again succeeds once it is confirmed. The provider gives the engine no receipt until then.
 
 ## 6. Scheduling
 

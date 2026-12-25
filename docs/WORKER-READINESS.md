@@ -15,7 +15,7 @@ sudo epaperclip-worker install-aider
 sudo epaperclip-worker caps
 ```
 
-`install-aider` installs pinned `aider-chat==0.86.2` into that account's private Python venv and exposes it on its own PATH. Python 3 and venv support must already be installed. It does not download or load models, change Ollama's listener, install swap or grant administrative access to the coding worker. The execution shell retains the service account's ordinary development permissions.
+`install-aider` installs pinned `aider-chat==0.86.2` into that account's private Python venv and links it into `~/.local/share/epaperclip/bin`. That folder comes first on the PATH the worker uses for tool detection, the coding check and jobs, so a global `aider` never replaces the pinned one. The worker's own Node.js still comes before any `node` in `~/.local/bin`. Python 3 and venv support must already be installed. It does not download or load models, change Ollama's listener, install swap or grant administrative access to the coding worker. The execution shell retains the service account's ordinary development permissions.
 
 ## What is ready
 
@@ -27,11 +27,19 @@ For a local coding lane, drain the worker in the console, let current commands a
 sudo epaperclip-worker qualify --model qwen2.5-coder:3b
 ```
 
-The command runs one Aider whole-file edit against the slug fixture that failed on Orion. It checks repeated separators, trimming, lowercase, digits and empty results. Tests are supplied read-only, compared byte-for-byte, restored before execution, and run with Python. The Aider process must also exit successfully. The bounded attempt has a timeout and no automatic test-reflection loop. Failed tests produce a failed qualification and a nonzero exit code.
+The command runs one Aider whole-file edit against the slug fixture that failed on Orion. It checks repeated separators, trimming, lowercase, digits and empty results. The tests are supplied to the model read-only and must be unchanged afterwards. The worker then runs the generated function in a separate Python process that gets only the inputs, and compares the returned values and errors with the expected ones itself, so generated code cannot report its own pass. The Aider process must also exit successfully. The bounded attempt has a timeout and no automatic test-reflection loop. Failed tests produce a failed qualification and a nonzero exit code.
+
+**The check is not a sandbox.** It runs model-written code as the worker account, with everything that account can read and change, as ordinary jobs do. For models you don't trust, use a separate worker or user.
 
 Evidence is stored in the worker state directory as `qualifications.json` and `qualification-last.log`. Refresh capabilities in the console afterward. Eligibility is tied to the exact model digest, Aider version, execution account and bounded context; changing those invalidates the reported check. Passing this small fixture does not establish repository-scale coding competence. Every real coding task still needs its own tests and a bounded retry/escalation policy.
 
+Only the models below can be checked by this version. An environment that names any other `localModel` is refused, and the reason says so: choose a supported model or clear the field. The console offers only models that have passed on an adopted worker.
+
 Known coding profiles are 1.5B (2048 MiB / 2048 context), 3B (3072 MiB / 4096 context), and 7B (7168 MiB / 4096 context). These are admission estimates, not kernel-enforced memory limits. The 8 GB Orion cannot admit the 7B profile with system headroom. Keep its existing swap as overflow protection; it never increases the scheduler's RAM capacity.
+
+## Upgrading
+
+Environments that already name a local model get no work until that model passes the check on a matching worker. Run `install-aider` and `qualify` there, refresh its capabilities, or clear the environment's local model to use cloud models. An environment that names a model outside the list above stays refused until it is changed. Workers, saved leases and slot settings carry over. A worker still running the previous version keeps taking jobs that need no local model; its free-memory reading can be too high inside a memory-limited container until it is upgraded.
 
 ## Scheduling and scaling
 
@@ -46,7 +54,7 @@ An execution environment can specify `requirements.memoryMb`, tools, architectur
 | Warm model | A matching `/api/ps` digest and context credits RAM already occupied by that model. Dedicated VRAM is excluded from RAM credit; unified RAM is counted once. |
 | Inference slots | One by default, shared by native Ollama, Aider and local OpenAI-compatible requests. At most 32 waiting inference requests; a full queue returns 429. |
 
-The host selects and reserves capacity synchronously before awaiting workspace creation. Active reservations survive host restart. Failed workspace creation/resume releases its new reservation. Release, stop and destroy retain capacity until cancellation is acknowledged; an offline release is reconciled after reconnect. A reusable thread workspace cannot be superseded while it still has a running command. Streamed output does not refresh memory telemetry. Reuse still rechecks capacity, organization scope and qualification.
+The host selects and reserves capacity synchronously before awaiting workspace creation. Active reservations survive host restart. Failed workspace creation/resume releases its new reservation. Release, stop and destroy retain capacity until the worker reports that nothing is left running for the lease; the host asks again on its regular check and after a reconnect. Until then a stop or destroy is answered with `still_stopping` and the engine gets no receipt, also while the worker is offline. Destroying a lease on a revoked worker completes, because that worker can never reconnect. If only the file removal fails, the lease is destroyed and the removal is retried; the workspace path is not given to another lease before it is done. A reusable thread workspace cannot be superseded while it still has a running command. Streamed output does not refresh memory telemetry. Reuse still rechecks capacity, organization scope and qualification.
 
 These estimates intentionally err toward refusing another job; they are not cgroup isolation and cannot prevent an unrelated process or an underestimated build from exhausting RAM. Add nodes to gain execution capacity. Shared use by three people is scheduled through the existing engine; do not promise three simultaneous local generations on Orion. The host remains the existing single authoritative state store—this change does not enable multiple independent hubs writing the same state file.
 
@@ -54,12 +62,22 @@ These estimates intentionally err toward refusing another job; they are not cgro
 
 Commands receive `OLLAMA_HOST` and Aider's `OLLAMA_API_BASE` pointing at the same loopback gate. Job-provided environment values cannot override those injected addresses. `EPAPERCLIP_OPENAI_BASE_URL` exposes the gate's `/v1` address for an explicitly configured local OpenAI-compatible client. Cloud `OPENAI_BASE_URL` values are preserved. A general-purpose development shell can still deliberately contact another address; this is routing protection against accidental bypass, not a network sandbox.
 
-The gate supports native generation/chat/embeddings and OpenAI-compatible chat/completions/embeddings/responses through one queue. Native chat/generation context is clamped to the configured cap and known coding profile. With no `maxContext` configured the cap follows Ollama's own rule: 4096 with less than 24 GB of GPU memory, and no cap above that, where Ollama picks its larger default. Ollama's OpenAI compatibility does not provide a per-request context-window control: configure and verify a bounded Ollama model alias before using that route for a memory-sensitive workload. Do not infer context enforcement from `max_tokens`. The Aider qualification uses the native Ollama route.
+The gate supports native generation/chat/embeddings and OpenAI-compatible chat/completions/embeddings/responses/messages/systemone and audio routes through one queue. Audio uploads are forwarded unchanged. A request body may be at most 8 MiB. Native chat/generation context is clamped to the configured cap and known coding profile. With no `maxContext` configured the cap follows Ollama's own rule: 4096 with less than 24 GB of GPU memory, and no cap above that, where Ollama picks its larger default. Ollama's OpenAI compatibility does not provide a per-request context-window control: configure and verify a bounded Ollama model alias before using that route for a memory-sensitive workload. Do not infer context enforcement from `max_tokens`. The Aider qualification uses the native Ollama route.
 
 References: [Ollama running models](https://docs.ollama.com/api/ps), [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility).
 
 ## Verification boundary
 
-Automated tests exercise protocol pairing/replay protection, two simulated nodes, real shell execution, reusable workspaces, capacity races, memory accounting, stale telemetry, cancellation, offline release/reconnect, gate queueing and qualification with real Python tests and a simulated model edit. Installer simulations cover install, upgrade, rollback, user mode, signatures and preserved identity/settings. They do not prove GPU performance, a physical reboot, two actual devices or a real engine model run.
+Automated tests exercise protocol pairing/replay protection, two simulated nodes, real shell execution, reusable workspaces, capacity races, memory accounting, stale telemetry, cancellation, offline release/reconnect, gate queueing and qualification with real Python runs and a simulated model edit. Installer simulations cover install, upgrade, rollback, user mode, signatures and preserved identity/settings. They do not prove GPU performance, a physical reboot, two actual devices or a real engine model run.
 
-The supplied Orion evidence remains: 3B generated about 24–25 tokens/s warm but failed the slug coding task; 7B also failed and had an OOM incident. A short 7B run with swap left only 374 MiB available. Neither model is grandfathered into a passing qualification by this PR. Real Orion acceptance must run after deployment. This PR does not merge or register the separate draft Aider adapter from #26, whose 8 GB → 7B defaults must not be carried forward. Existing engine adapters continue to use the remote-worker provider.
+The supplied Orion evidence remains: 3B generated about 24–25 tokens/s warm but failed the slug coding task; 7B also failed and had an OOM incident. A short 7B run with swap left only 374 MiB available. Neither model is grandfathered into a passing qualification by this PR. The separate Aider adapter proposed in #26 was closed without merging; its 8 GB → 7B defaults must not be carried forward. Existing engine adapters continue to use the remote-worker provider.
+
+### Still to do on real devices
+
+Run these under the actual worker account after deployment. Record the provider, model, context, test results, memory, swap, timing and run links, and keep failed coding checks visible.
+
+1. Adopt or refresh Orion with one shell slot and one inference slot. Keep its Ollama listener and swap settings. Check its reported tools and account.
+2. Run a real engine coding task with an unchanged test suite, and queue a second task while the first holds its lease.
+3. Cancel and resume, then interrupt the network and reconnect.
+4. Reboot, and check that the service and swap come back.
+5. Repeat adoption and a cloud-backed coding task on a second physical Linux worker, and on a Mac.
