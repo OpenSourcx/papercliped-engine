@@ -58,7 +58,7 @@ export function newWorker(o: { dir?: string; caps?: Partial<Capabilities>; name?
   c.workspaceRoot = root;
   if (o.name) c.name = o.name;
   files.saveConfig(c);
-  const client = new WorkerClient({ files, backoff: { minMs: 50, maxMs: 300 }, detect: async (cc) => fakeCaps(cc.workspaceRoot, o.caps), vitals: () => ({ loadAvg: 0, freeMemMb: o.caps?.memory?.availableMb ?? Math.floor((o.caps?.memMb ?? 16384) * 0.8), swapUsedMb: 0 }), version: "test" });
+  const client = new WorkerClient({ files, backoff: { minMs: 50, maxMs: 300 }, detect: async (cc) => fakeCaps(cc.workspaceRoot, o.caps), vitals: () => ({ loadAvg: 0, freeMemMb: o.caps?.memory?.availableMb ?? Math.floor((o.caps?.memMb ?? 16384) * 0.8), swapUsedMb: 0 }), tailscaleIp: async () => null, version: "test" });
   return { client, files, dir, root };
 }
 

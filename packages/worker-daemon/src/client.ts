@@ -22,6 +22,7 @@ export interface ClientOptions {
   /** Injected in tests. */
   detect?: (c: WorkerConfig) => Promise<Capabilities>;
   vitals?: typeof vitals;
+  tailscaleIp?: typeof tailscaleIp;
   WebSocketImpl?: typeof WebSocket;
   backoff?: { minMs: number; maxMs: number };
   version?: string;
@@ -158,7 +159,7 @@ export class WorkerClient {
   private connectOnce(c: WorkerConfig): Promise<{ kind: "closed" | "refused" | "error"; msg?: string }> {
     const identity = this.o.files.identity();
     return (async () => {
-      const ts = await tailscaleIp();
+      const ts = await (this.o.tailscaleIp ?? tailscaleIp)();
       const lan = (this.caps?.networks ?? []).some((n) => n.provider === "lan");
       const endpoints = orderEndpoints(c.endpoints, { tailscale: !!ts, lan }, c.prefer);
       let last = "no endpoint reachable";
