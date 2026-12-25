@@ -67,8 +67,10 @@ factory/bin/board --here       # this project's board only
 factory/bin/board list         # the projects it shows; add [DIR], remove NAME, scan [DIR]
 ```
 
-It keeps running in the foreground, so start it in its own terminal (or in the
-background) and give the user the address. It serves only the board and each
+Installing Factory makes it a service that starts when the user signs in:
+`factory/bin/board service` says whether it is on and running, and `service enable`,
+`service disable` and `service restart` change that. Turn it on or off only when the user asks.
+Run by hand, it stays in the foreground, so start it in its own terminal and give the user the address. It serves only the board and each
 project's `factory/jobs/`, read only, on this machine. Installs, updates and new
 jobs add their project to `~/.factory/projects.json`; the board also finds
 installs in the home folder by itself. A project removed with `remove` stays

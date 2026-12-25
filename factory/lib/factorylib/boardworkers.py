@@ -2,6 +2,7 @@
 
     kick_runner(project, job)       start a job's worker
     reconcile_merged(...)           notice what GitHub merged
+    check_merges(project, jobs)     look again at accepted merges that wait on GitHub
     watch(board)                    keep doing both; it never returns
 """
 
@@ -18,7 +19,7 @@ from factorylib.memorybroker import BROKER
 from factorylib.schema import setting
 
 RUNNER_EVERY = 10  # seconds between looks for queued rounds waiting on a free slot
-_reconciling, _starting = {}, {}
+_reconciling, _starting, _merging = {}, {}, {}
 
 
 def groups_awaiting_merge(root):
@@ -109,6 +110,25 @@ def start_issues(root):
             env={**os.environ, **BROKER.runner_env(root)})
 
 
+def check_merges(root, jobs):
+    """Start `job merge` in the background for each accepted job that waits on GitHub, unless its last
+    one is still running. When the target branch moved it runs the whole gate again, which takes as
+    long as the project's checks do, so nothing here waits for it or stops it."""
+    for job_id, j in readable_jobs(jobs):
+        proc = _merging.get((str(root), job_id))
+        if proc is not None and proc.poll() is None:
+            continue
+        if (j["stage"] != "merging" or (j.get("merge_wait") or {}).get("state") not in {"checks-pending", "syncing"}
+                or not jobfile.JOB_ID.fullmatch(job_id)):
+            continue
+        logs = Path(jobs) / job_id / "runs"
+        logs.mkdir(exist_ok=True)
+        with (logs / "check-watch.log").open("ab") as out:
+            _merging[(str(root), job_id)] = subprocess.Popen(
+                [sys.executable, str(Path(root) / "factory" / "bin" / "job"), "merge", job_id], cwd=root,
+                stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+
+
 def watch(board):
     ticks = 0
     while True:
@@ -130,16 +150,6 @@ def watch(board):
                     kick_runner(p["path"])
                 if ticks % 3 == 0 and (app or setting(conf, "github.wait_for_checks") is True
                                        or setting(conf, "merge.poll_approved_checks")):
-                    for job_id, j in readable_jobs(jobs):
-                        if (j["stage"] != "merging"
-                                or (j.get("merge_wait") or {}).get("state") not in {"checks-pending", "syncing"}
-                                or not jobfile.JOB_ID.fullmatch(job_id)):
-                            continue
-                        cmd = [sys.executable, str(jobs.parent / "bin" / "job"), "merge", job_id]
-                        logs = jobs / job_id / "runs"
-                        logs.mkdir(exist_ok=True)
-                        with (logs / "check-watch.log").open("ab") as out:
-                            subprocess.run(cmd, cwd=p["path"], stdin=subprocess.DEVNULL,
-                                           stdout=out, stderr=subprocess.STDOUT, timeout=30)
+                    check_merges(p["path"], jobs)
         except Exception as e:  # noqa: BLE001 - the loop keeps going
             print(f"board: runner: {e}", file=sys.stderr)

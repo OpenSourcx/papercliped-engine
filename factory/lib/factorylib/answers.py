@@ -91,9 +91,21 @@ def cmd_budget_stop(job):
     print(f"{job['id']}: needs-human (budget ${spent:.2f} of ${cap})")
 
 
+def accepting_account():
+    """The GitHub account of the person accepting: yours, or on the phone the one the board knows is
+    theirs. Never yours for somebody else's tap; an older board that doesn't say whose it is, is refused."""
+    via = os.environ.get("FACTORY_ACTOR", "").strip()
+    if not via:
+        return operator()
+    account = os.environ.get("FACTORY_ACTOR_GITHUB", "").strip()
+    require(account, f"Factory doesn't know which GitHub account {via} has, so it can't check their role. Sign in with "
+                     f"GitHub on the board. Or on the board's computer, run `factory/plugins/tailnet link {via} <their GitHub name>`, or accept it there")
+    return account
+
+
 def check_who_accepts(job, head):
     """config.json `accept`: agents false means only a person on the board or at a terminal may
-    accept, and roles lists the GitHub roles that may. It stops an agent accepting by mistake;
+    accept, and roles lists the GitHub roles that may, checked for the person who accepts. It stops an agent accepting by mistake;
     GitHub's own rules are what stop a program running as you. Returns the head they typed."""
     rule = setting(CONFIG, "accept")
     if rule["agents"] is False:
@@ -107,12 +119,17 @@ def check_who_accepts(job, head):
             head = head or typed.strip().lower()
             require(HEAD_SHA.fullmatch(typed.strip().lower()) and typed.strip().lower()[:7] == head[:7],
                     "that isn't the head; nothing was accepted")
-    roles = rule["roles"]
-    if roles:
-        repo = repo_name()
-        perm = gh_json("api", f"repos/{repo}/collaborators/{operator()}/permission")
+    roles, signed_in = rule["roles"], os.environ.get("FACTORY_ACTOR_GITHUB_ID", "").strip()
+    if roles or signed_in:
+        repo, account = repo_name(), accepting_account()
+        perm = gh_json("api", f"repos/{repo}/collaborators/{account}/permission")
         role = perm.get("role_name") or perm.get("permission") or "none"
-        require(role in roles, f"@{operator()} has the {role} role on {repo}; accepting a merge needs {' or '.join(roles)}")
+        # The account they signed in to, by its number: a name can change hands.
+        require(not signed_in or str((perm.get("user") or {}).get("id")) == signed_in,
+                f"@{account} isn't the GitHub account that signed in any more; sign out of the board and in again")
+        require(roles or perm.get("permission") in {"admin", "write"},
+                f"@{account} can't write to {repo}, so they can't accept a merge there")
+        require(not roles or role in roles, f"@{account} has the {role} role on {repo}; accepting a merge needs {' or '.join(roles)}")
     return head
 
 

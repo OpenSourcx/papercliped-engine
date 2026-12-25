@@ -10,7 +10,17 @@ async function loadSession() {
     SESSION = res.ok ? await res.json() : null
   } catch { SESSION = null }
   $('gear').hidden = !SESSION?.settings
+  $('signin').hidden = !SESSION?.sign_in
+  $('signin').textContent = SESSION?.github ? 'Sign out' : 'Sign in with GitHub'
   lastRender = ''
+}
+
+async function signInOrOut() {
+  if (SESSION?.github) {
+    if (!confirm(`Sign @${SESSION.github} out of the board on this device?`)) return
+    try { await api('api/signout', {}) } catch (err) { alert(err.message); return }
+    location.reload()
+  } else location.href = 'signin'
 }
 
 async function api(path, body, {signal} = {}) {

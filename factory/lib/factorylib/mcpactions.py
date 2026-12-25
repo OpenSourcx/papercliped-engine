@@ -43,7 +43,7 @@ def authorized(conf, agent):
 def command(agent, tool, *args):
     """One of Factory's own commands, as this agent. FACTORY_AGENT also marks it as an AI session, which no command
     that approves, or that uses the GitHub App, accepts."""
-    drop = {"FACTORY_VIA", "FACTORY_ACTOR", "FACTORY_APPROVAL_VIA", "FACTORY_HOST", "FACTORY_CURRENT", "FACTORY_RUNNER_KICKED"}
+    drop = {"FACTORY_VIA", "FACTORY_ACTOR", "FACTORY_ACTOR_GITHUB", "FACTORY_ACTOR_GITHUB_ID", "FACTORY_APPROVAL_VIA", "FACTORY_HOST", "FACTORY_CURRENT", "FACTORY_RUNNER_KICKED"}
     env = {**{k: v for k, v in os.environ.items() if k not in drop}, "FACTORY_AGENT": agent}
     res = subprocess.run([sys.executable, str(HERE.factory / "bin" / tool), *args], cwd=HERE.repo, env=env, stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, timeout=COMMAND_MAX)
