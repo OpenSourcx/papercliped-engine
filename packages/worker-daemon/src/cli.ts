@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Capabilities } from "@papercliped-engine/worker-fabric";
 import { WorkerClient, VERSION, type Status } from "./client.ts";
 import { detectCapabilities } from "./caps.ts";
-import { qualifyCoding, readQualifications } from "./qualification.ts";
+import { codingStatus, qualifyCoding, readQualifications } from "./qualification.ts";
 import { WorkerFiles } from "./config.ts";
 import { hasCommand, ollamaInstall } from "./platform.ts";
 import { bestModel, recommendModels, usableMemory } from "@papercliped-engine/worker-fabric";
@@ -78,7 +78,9 @@ async function main() {
       const cfg = files.config();
       const s = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as Status & { at: number; version: string }) : null;
       console.log(`ePaperclip Worker ${VERSION}`);
-      console.log(`  coding    : ${readQualifications(files.dir).map((q) => `${q.model}: ${q.passed ? "passed slug-v1" : "failed slug-v1"}`).join(", ") || "not qualified"}`);
+      const stored = readQualifications(files.dir);
+      const caps = stored.length ? await detectCapabilities({ workspaceRoot: cfg.workspaceRoot, ollamaUrl: cfg.ollamaUrl, maxContext: cfg.inference.maxContext, setupMode: cfg.setupMode, stateDir: files.dir }) : null;
+      console.log(`  coding    : ${codingStatus(stored, caps?.inference?.qualifications ?? [])}`);
       console.log(`  worker id : ${cfg.workerId ?? "(not adopted)"}`);
       console.log(`  state     : ${s ? s.state : "unknown (service not running?)"}${s?.detail ? ` - ${s.detail}` : ""}`);
       if (s?.verification) console.log(`  verification code: ${s.verification}`);
@@ -98,7 +100,7 @@ async function main() {
       const result = await qualifyCoding({ dir: files.dir, caps, model, gatePort: c.inference.gatePort });
       console.log(JSON.stringify(result, null, 2));
       console.log("Evidence: " + join(files.dir, "qualification-last.log"));
-      console.log("Refresh capabilities in Workers to publish this result. A pass covers this bounded fixture only.");
+      console.log("Refresh capabilities in Workers to publish this result, then select Stop draining so the worker takes jobs again. A pass covers this bounded fixture only.");
       if (!result.passed) process.exitCode = 1;
       return;
     }

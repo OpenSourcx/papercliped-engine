@@ -24,17 +24,19 @@ export function parseVmStat(text: string): number | null {
   return page && Number.isFinite(available) ? Math.floor((available * page) / 1048576) : null;
 }
 
-/** The tightest cgroup v2 memory limit on this process or any parent group, and what is left under it. Node reads only its own group. */
+/** The tightest cgroup memory limit (v2, or the v1 memory controller) on this process or any parent group, and what is left under it. Node reads only its own group. */
 export function cgroupMemory(self: string, read: (file: string) => string = (f) => readFileSync(f, "utf8")) {
-  let path = /^0::(\/.*)$/m.exec(self)?.[1];
+  const v1 = /^\d+:(?:[^:]*,)?memory(?:,[^:]*)?:(\/.*)$/m.exec(self)?.[1];
+  const [root, limit, usage, reclaimable] = v1 ? ["/sys/fs/cgroup/memory", "memory.limit_in_bytes", "memory.usage_in_bytes", /^total_inactive_file (\d+)$/m] as const : ["/sys/fs/cgroup", "memory.max", "memory.current", /^inactive_file (\d+)$/m] as const;
+  let path = v1 ?? /^0::(\/.*)$/m.exec(self)?.[1];
   let totalMb = Infinity;
   let availableMb = Infinity;
   while (path && path !== "/") {
     try {
-      const max = Number(read(`/sys/fs/cgroup${path}/memory.max`));
+      const max = Number(read(`${root}${path}/${limit}`));
       if (Number.isFinite(max)) {
-        const used = Number(read(`/sys/fs/cgroup${path}/memory.current`));
-        const cache = Number(/^inactive_file (\d+)$/m.exec(read(`/sys/fs/cgroup${path}/memory.stat`))?.[1] ?? 0);
+        const used = Number(read(`${root}${path}/${usage}`));
+        const cache = Number(reclaimable.exec(read(`${root}${path}/memory.stat`))?.[1] ?? 0);
         totalMb = Math.min(totalMb, Math.floor(max / 1048576));
         availableMb = Math.min(availableMb, Math.max(0, Math.floor((max - used + cache) / 1048576)));
       }

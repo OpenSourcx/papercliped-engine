@@ -1,12 +1,17 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile, execFileSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
 import { cgroupMemory, parseMeminfo, parseVmStat } from "../src/memory.ts";
 import { commandEnvironment, inferenceEnvironment, workerPath } from "../src/environment.ts";
-import { qualifyCoding, readQualifications, type QualificationExec } from "../src/qualification.ts";
+import { execBounded, qualifyCoding, readQualifications, type QualificationExec } from "../src/qualification.ts";
 import { contextLimit, type Capabilities } from "@papercliped-engine/worker-fabric";
+import { WorkerClient } from "../src/client.ts";
+import { WorkerFiles } from "../src/config.ts";
 import { detectTools, modelsChanged, networks, runningModels } from "../src/caps.ts";
 
 const caps: Capabilities = {
@@ -42,6 +47,27 @@ describe("worker readiness", () => {
     const read = (f: string) => { if (!(f in files)) throw new Error("ENOENT"); return files[f]!; };
     expect(cgroupMemory("0::/a.slice/w.service\n", read)).toEqual({ totalMb: 4096, availableMb: 1536 });
     expect(cgroupMemory("0::/\n", read)).toEqual({ totalMb: Infinity, availableMb: Infinity });
+  });
+  it("respects a memory limit set on a parent cgroup of the v1 memory controller", () => {
+    const dir = "/sys/fs/cgroup/memory/a.slice";
+    const files: Record<string, string> = { [`${dir}/w.service/memory.limit_in_bytes`]: "9223372036854771712\n", [`${dir}/w.service/memory.usage_in_bytes`]: "1\n", [`${dir}/w.service/memory.stat`]: "", [`${dir}/memory.limit_in_bytes`]: "4294967296\n", [`${dir}/memory.usage_in_bytes`]: "3221225472\n", [`${dir}/memory.stat`]: "inactive_file 1\ntotal_inactive_file 536870912\n" };
+    const read = (f: string) => { if (!(f in files)) throw new Error("ENOENT"); return files[f]!; };
+    expect(cgroupMemory("5:cpu,cpuacct:/a.slice\n4:memory:/a.slice/w.service\n0::/other\n", read)).toEqual({ totalMb: 4096, availableMb: 1536 });
+  });
+  it("credits a loaded model only when it is still loaded at the second memory reading", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
+    const loaded = { name: "qwen2.5-coder:3b", digest: "sha3", size: 2200 * 1048576, size_vram: 0, context_length: 4096 };
+    try {
+      for (const [stays, expected] of [[true, 1], [false, 0]] as const) {
+        const client = new WorkerClient({ files: new WorkerFiles(dir), vitals: () => ({ loadAvg: 0, freeMemMb: 5000, swapUsedMb: 0 }) });
+        const sent: any[] = [];
+        Object.assign(client, { caps, send: (m: unknown) => { sent.push(m); } });
+        let asked = 0;
+        vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify({ models: url.endsWith("/api/ps") ? (asked++ === 0 || stays ? [loaded] : []) : caps.inference!.models })));
+        await (client as unknown as { beat(): Promise<void> }).beat();
+        expect(sent[0].hb.loadedModels).toHaveLength(expected);
+      }
+    } finally { vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); }
   });
   it("notices a model tag that moved to a new digest", async () => {
     const tags = (d: string) => (async () => new Response(JSON.stringify({ models: [{ name: "qwen2.5-coder:3b", digest: d }, { name: "qwen2.5-coder:7b", digest: "sha7" }] }))) as typeof fetch;
@@ -95,6 +121,8 @@ describe("worker readiness", () => {
   });
   it.each([
     ["claims a pass and exits", "import os, sys\nsys.stderr.write('Ran 2 tests in 0.0s\\n\\nOK\\n')\nsys.stderr.flush()\nos._exit(0)\n"],
+    // It knows every answer the model was shown, and never defines the function.
+    ["writes the right answers for the visible cases to the output itself", "import json, os, sys\nknown = {'LunchVoice Hub': 'lunchvoice-hub', '  Foo__BAR!!!  ': 'foo-bar', 'api': 'api', 'A---B': 'a-b', 'Room 101': 'room-101'}\nout = [{'value': known[t]} if t in known else {'error': 'ValueError'} for t in json.loads(sys.argv[1])]\nos.write(1, ('slug-v1-results ' + json.dumps(out) + '\\n').encode())\nos._exit(0)\n"],
     ["prints results of its own", "import os\nprint('slug-v1-results []', flush=True)\nos.write(1, b'slug-v1-results []\\n')\ndef slugify(text): return text\n"],
   ])("does not pass generated code that %s", async (_name, code) => {
     let seen = { files: [] as string[], args: "" };
@@ -111,6 +139,57 @@ describe("worker readiness", () => {
     expect(seen.args).toContain("LunchVoice Hub");
     expect(seen.args).not.toContain("lunchvoice-hub");
   });
+  it("stops every process a check started when it times out, also one that left its group", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
+    const alive = (pid: number) => { try { process.kill(pid, 0); return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); } catch { return false; } };
+    const code = "import subprocess, time\npids = [subprocess.Popen(['sleep', '60'], start_new_session=s).pid for s in (False, True)]\nopen('pids', 'w').write(' '.join(map(str, pids)))\ntime.sleep(60)\n";
+    try {
+      const r = await execBounded("python3", ["-c", code], dir, process.env, 1500);
+      expect(r).toMatchObject({ ok: false, output: expect.stringContaining("timed out") });
+      const pids = readFileSync(join(dir, "pids"), "utf8").split(" ").map(Number);
+      expect(pids).toHaveLength(2);
+      expect(pids.filter(alive)).toEqual([]);
+      expect(await execBounded("sh", ["-c", "echo out; echo err >&2"], dir, process.env)).toEqual({ ok: true, output: "out\n\nerr\n" });
+      expect(await execBounded("no-such-command", [], dir, process.env)).toMatchObject({ ok: false });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
+  it("keeps the result another check stores while this one is finishing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
+    const file = join(dir, "qualifications.json");
+    const other = { suite: "slug-v1", model: "qwen2.5-coder:7b", digest: "sha7", aiderVersion: "0.86.2", executedAs: "2002:worker", maxContext: 4096, passed: true, testedAt: 1 };
+    let ran = 0;
+    try {
+      writeFileSync(`${file}.lock`, "");
+      const mine = qualifyCoding({ dir, caps, model: "qwen2.5-coder:3b", gatePort: 11435, fetchFn: health, execute: async () => { ran++; return { ok: false, output: "" }; } });
+      await vi.waitFor(() => expect(ran).toBe(2));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      writeFileSync(file, JSON.stringify([other]));
+      rmSync(`${file}.lock`);
+      expect(readQualifications(dir)).toEqual([other]);
+      expect(readQualifications((await mine, dir))).toEqual([other, await mine]);
+      expect(existsSync(`${file}.lock`)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("does not show a pass as current in the status after the model has changed", async () => {
+    const home = mkdtempSync(join(tmpdir(), "epw-home-"));
+    let digest = "sha3";
+    const ollama = createServer((_, res) => { res.end(JSON.stringify({ models: [{ name: "qwen2.5-coder:3b", digest }] })); });
+    await new Promise<void>((resolve) => ollama.listen(0, "127.0.0.1", resolve));
+    const cli = (...args: string[]) => new Promise<string>((resolve, reject) => execFile(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("../src/cli.ts", import.meta.url)), ...args],
+      { env: { HOME: home, EPW_DIR: join(home, "state"), PATH: join(home, "bin") } }, (e, out, err) => (e ? reject(new Error(err)) : resolve(out))));
+    try {
+      mkdirSync(join(home, "bin"));
+      mkdirSync(join(home, "state"));
+      writeFileSync(join(home, "bin/aider"), "#!/bin/sh\necho aider 0.86.2\n", { mode: 0o755 });
+      symlinkSync("/bin/sh", join(home, "bin/sh"));
+      await cli("config", `ollamaUrl=http://127.0.0.1:${(ollama.address() as AddressInfo).port}`);
+      const now = JSON.parse(await cli("caps")) as Capabilities;
+      writeFileSync(join(home, "state/qualifications.json"), JSON.stringify([{ suite: "slug-v1", model: "qwen2.5-coder:3b", digest: "sha3", aiderVersion: now.tools.aider, executedAs: `${now.execution!.uid}:${now.execution!.user}`, maxContext: 4096, passed: true, testedAt: Date.UTC(2026, 11, 1) }]));
+      expect(await cli("status")).toMatch(/coding +: qwen2\.5-coder:3b: passed slug-v1\n/);
+      digest = "new";
+      expect(await cli("status")).toMatch(/coding +: qwen2\.5-coder:3b: needs a new check \(passed slug-v1 on 2026-12-01/);
+    } finally { ollama.close(); rmSync(home, { recursive: true, force: true }); }
+  }, 30_000);
   it("prefers the pinned Aider to a global one, and the worker's own Node to any other", async () => {
     const home = mkdtempSync(join(tmpdir(), "epw-home-"));
     const own = { HOME: process.env.HOME, execPath: process.execPath };
@@ -129,6 +208,11 @@ describe("worker readiness", () => {
       expect((await detectTools()).aider).toBe("0.86.2");
       // The same PATH reaches jobs.
       expect(commandEnvironment(inferenceEnvironment(null), {}).PATH).toBe(workerPath());
+      // Also a job that sets its own PATH, which still decides every other tool.
+      const jobPath = commandEnvironment(inferenceEnvironment(null), { PATH: join(home, ".local/bin") }).PATH;
+      const find = (name: string) => execFileSync("/bin/sh", ["-c", `command -v ${name}`], { env: { PATH: jobPath }, encoding: "utf8" }).trim();
+      expect(find("aider")).toBe(join(home, ".local/share/epaperclip/bin/aider"));
+      expect(find("node")).toBe(join(home, ".local/bin/node"));
     } finally { process.env.HOME = own.HOME; process.execPath = own.execPath; rmSync(home, { recursive: true, force: true }); }
   }, 30_000);
   it("refuses to qualify when the running gate serves another model endpoint", async () => {

@@ -1,9 +1,11 @@
-import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomBytes, randomInt } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codingProfile, workerLimits, type Capabilities, type CodingQualification } from "@papercliped-engine/worker-fabric";
 import { inferenceEnvironment } from "./environment.ts";
+import { Runner } from "./runner.ts";
 
 export function readQualifications(dir: string): CodingQualification[] {
   try {
@@ -12,11 +14,48 @@ export function readQualifications(dir: string): CodingQualification[] {
   } catch { return []; }
 }
 
+/** What `epaperclip-worker status` prints. A stored result counts only while the worker still reports it: same model digest, Aider, account and context. */
+export function codingStatus(stored: CodingQualification[], reported: CodingQualification[]): string {
+  return stored.map((q) => {
+    const result = `${q.passed ? "passed" : "failed"} slug-v1`;
+    const current = reported.some((r) => r.model === q.model && r.digest === q.digest && r.testedAt === q.testedAt);
+    return `${q.model}: ${current ? result : `needs a new check (${result} on ${new Date(q.testedAt).toISOString().slice(0, 10)}, but the model, Aider, account or context changed, or Ollama is not reachable)`}`;
+  }).join(", ") || "not qualified";
+}
+
+/** Adds one result to the stored ones. The new file doubles as the lock, so two checks at once can't drop each other's result. */
+async function publish(dir: string, report: CodingQualification) {
+  const target = join(dir, "qualifications.json");
+  const lock = `${target}.lock`;
+  for (;;) {
+    try { writeFileSync(lock, "", { mode: 0o600, flag: "wx" }); break; }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+    // Holding it takes milliseconds: an old one was left by a check that was killed.
+    try { if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { force: true }); } catch { /* released meanwhile */ }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  writeFileSync(lock, JSON.stringify([...readQualifications(dir).filter((q) => q.model !== report.model), report], null, 2));
+  renameSync(lock, target);
+}
+
 const NAMES = [["LunchVoice Hub", "lunchvoice-hub"], ["  Foo__BAR!!!  ", "foo-bar"], ["api", "api"], ["A---B", "a-b"], ["Room 101", "room-101"]] as const;
 const EMPTY = ["", "   ", "!!!", "___"];
 const q = (s: string) => JSON.stringify(s);
 
-/** What the model sees. The decision is made by `judge`, in this process, so generated code can't report its own pass. */
+const pick = (from: string, max: number) => Array.from({ length: randomInt(1, max + 1) }, () => from[randomInt(from.length)]).join("");
+/** Inputs the model never saw, new for every check, with the answer the rule in the prompt gives. */
+function hiddenCases(): (readonly [string, string])[] {
+  return Array.from({ length: 12 }, () => {
+    const words = Array.from({ length: randomInt(2, 5) }, () => pick("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 8));
+    const gap = () => pick(" -_.,!/", 3);
+    return [`${gap()}${words.map((w, i) => (i ? gap() : "") + w).join("")}${gap()}`, words.join("-").toLowerCase()] as const;
+  });
+}
+
+/**
+ * What the model sees. `judge` decides in this process, and also on hidden cases, so printing the visible answers is not
+ * a pass. It is still evidence, not proof: this code runs as the worker account, which can change the stored result.
+ */
 const TEST = `import unittest
 from slug import slugify
 class SlugTests(unittest.TestCase):
@@ -44,12 +83,12 @@ print("${MARK}" + json.dumps(results), file=out, flush=True)
 `;
 
 /** Compares the returned values and errors with the expected ones; returns what is wrong, or nothing for a pass. */
-function judge(output: string): string[] {
+function judge(output: string, names: (readonly [string, string])[]): string[] {
   const lines = output.split("\n").filter((l) => l.startsWith(MARK));
   let results: unknown;
   try { results = lines.length === 1 ? JSON.parse(lines[0]!.slice(MARK.length)) : null; } catch { results = null; }
-  if (!Array.isArray(results) || results.length !== NAMES.length + EMPTY.length) return ["the generated function did not return one result for every input"];
-  const want = [...NAMES.map(([text, value]) => ({ text, value, error: undefined })), ...EMPTY.map((text) => ({ text, value: undefined, error: "ValueError" }))];
+  if (!Array.isArray(results) || results.length !== names.length + EMPTY.length) return ["the generated function did not return one result for every input"];
+  const want = [...names.map(([text, value]) => ({ text, value, error: undefined })), ...EMPTY.map((text) => ({ text, value: undefined, error: "ValueError" }))];
   return want.flatMap((w, i) => {
     const got = results[i] as { value?: unknown; error?: unknown } | null;
     return got && got.value === w.value && got.error === w.error ? [] : [`slugify(${q(w.text)}) gave ${JSON.stringify(got)}, expected ${w.error ?? q(w.value!)}`];
@@ -58,9 +97,29 @@ function judge(output: string): string[] {
 
 export interface CommandResult { ok: boolean; output: string }
 export type QualificationExec = (command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) => Promise<CommandResult>;
-const exec: QualificationExec = (command, args, cwd, env) => new Promise((resolve) => {
-  execFile(command, args, { cwd, env, timeout: 180_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 }, (e, stdout, stderr) => resolve({ ok: !e, output: `${stdout}\n${stderr}${e ? `\n${e.message}` : ""}` }));
-});
+/** Runs one command in its own process group, and returns only when nothing it started is left running. */
+export async function execBounded(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs = 180_000): Promise<CommandResult> {
+  // The tag finds processes that left the group, the same way a cancelled job's are found.
+  const owner = `qualify-${randomBytes(8).toString("hex")}`;
+  const child = spawn(command, args, { cwd, env: { ...env, EPAPERCLIP_LEASE_OWNER: owner }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const kill = () => { try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ } };
+  const out = { stdout: "", stderr: "" };
+  let why = "";
+  const stop = (reason: string) => { why ||= reason; kill(); };
+  for (const s of ["stdout", "stderr"] as const) child[s].setEncoding("utf8").on("data", (d: string) => { if (out[s].length + d.length > 1024 * 1024) stop("too much output"); else out[s] += d; });
+  const closed = new Promise<void>((resolve) => { child.on("close", () => resolve()); });
+  const timer = setTimeout(() => stop(`timed out after ${timeoutMs} ms`), timeoutMs);
+  const code = await new Promise<number | null>((resolve) => { child.on("exit", resolve); child.on("error", (e) => { why ||= e.message; resolve(null); }); });
+  clearTimeout(timer);
+  kill();
+  try { await new Runner({ out() {}, exit() {} }).cancelAndWait(owner); } catch (e) { why ||= (e as Error).message; }
+  // A process that dropped the tag could hold the pipes open for ever.
+  await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
+  child.stdout.destroy();
+  child.stderr.destroy();
+  if (code !== 0) why ||= `${command} exited with ${code ?? "a signal"}`;
+  return { ok: !why, output: `${out.stdout}\n${out.stderr}${why ? `\n${why}` : ""}` };
+}
 
 /** Deliberately one bounded attempt: never silently turn a greeting into coding readiness. */
 export async function qualifyCoding(o: { dir: string; caps: Capabilities; model: string; gatePort: number; execute?: QualificationExec; fetchFn?: typeof fetch }) {
@@ -79,7 +138,7 @@ export async function qualifyCoding(o: { dir: string; caps: Capabilities; model:
   if (!health.ok || status.gate !== true || (status.maxContext ?? null) !== (c.inference?.maxContext ?? null) || status.upstream !== c.inference?.url) throw new Error("The worker inference gate is unavailable, or its context or model endpoint differs. Restart the worker service before qualifying.");
   if (status.running || status.queued) throw new Error("Drain the worker and wait for its inference queue to empty before qualifying.");
   const dir = mkdtempSync(join(tmpdir(), "epw-qualify-"));
-  const run = o.execute ?? exec;
+  const run = o.execute ?? execBounded;
   let output = "";
   let passed = false;
   try {
@@ -94,8 +153,9 @@ export async function qualifyCoding(o: { dir: string; caps: Capabilities; model:
     rmSync(dir, { recursive: true });
     mkdirSync(dir, { mode: 0o700 });
     writeFileSync(join(dir, "slug.py"), code);
-    const t = await run("python3", ["-I", "-c", CALL, JSON.stringify([...NAMES.map(([text]) => text), ...EMPTY])], dir, { PATH: env.PATH, PYTHONDONTWRITEBYTECODE: "1" });
-    const wrong = judge(t.output);
+    const names = [...NAMES, ...hiddenCases()];
+    const t = await run("python3", ["-I", "-c", CALL, JSON.stringify([...names.map(([text]) => text), ...EMPTY])], dir, { PATH: env.PATH, PYTHONDONTWRITEBYTECODE: "1" });
+    const wrong = judge(t.output, names);
     if (!intact) wrong.push("the qualification tests were modified");
     output += `\n${t.output}${wrong.map((w) => `\nFAIL: ${w}`).join("")}`;
     passed = a.ok && t.ok && !wrong.length;
@@ -103,10 +163,7 @@ export async function qualifyCoding(o: { dir: string; caps: Capabilities; model:
   finally { rmSync(dir, { recursive: true, force: true }); }
   const report: CodingQualification = { suite: "slug-v1", model: o.model, digest: model.digest, aiderVersion: c.tools.aider, executedAs: `${c.execution.uid}:${c.execution.user}`, maxContext, passed, testedAt: Date.now() };
   mkdirSync(o.dir, { recursive: true });
-  const records = [...readQualifications(o.dir).filter((q) => q.model !== o.model), report];
-  const target = join(o.dir, "qualifications.json");
-  writeFileSync(`${target}.${process.pid}.tmp`, JSON.stringify(records, null, 2), { mode: 0o600 });
-  renameSync(`${target}.${process.pid}.tmp`, target);
+  await publish(o.dir, report);
   writeFileSync(join(o.dir, "qualification-last.log"), output, { mode: 0o600 });
   return report;
 }

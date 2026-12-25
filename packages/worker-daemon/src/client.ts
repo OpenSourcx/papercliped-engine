@@ -258,9 +258,12 @@ export class WorkerClient {
     let changed = false;
     try {
       const before = read().freeMemMb;
-      const loadedModels = await runningModels(this.caps);
+      const listed = await runningModels(this.caps);
       const now = read();
       // A model that loads or unloads between these reads must not count twice: as resident and as free memory.
+      // So take the lower reading, and credit only a model that was loaded both before and after the second one.
+      const still = listed.length ? await runningModels(this.caps) : [];
+      const loadedModels = listed.filter((m) => still.some((s) => s.name === m.name && s.digest === m.digest && s.context === m.context));
       const freeMemMb = before === null || now.freeMemMb === null ? null : Math.min(before, now.freeMemMb);
       changed = await modelsChanged(this.caps);
       const g = this.gate?.stats();
