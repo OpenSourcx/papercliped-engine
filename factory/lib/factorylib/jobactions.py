@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from factorylib import groupstatus, groupstore, jobfile, jobhealth
+from factorylib import groupstatus, groupstore, jobfile, jobhealth, tailnetconf
 from factorylib.boardworkers import kick_runner
 from factorylib.install import Install
 
@@ -24,6 +24,15 @@ def last_line_of(res):
 
 class ActionError(Exception):
     pass
+
+
+def who_pressed(viewer):
+    """The person at the board, for the command that does the work. FACTORY_ACTOR_GITHUB_ID is there only
+    for someone who signed in with GitHub; without that, their account is what the owner linked."""
+    viewer = viewer or {}
+    login = viewer.get("login", "")
+    return {"FACTORY_ACTOR": login, "FACTORY_ACTOR_GITHUB_ID": str(viewer.get("github_id") or ""),
+            "FACTORY_ACTOR_GITHUB": viewer.get("github") or tailnetconf.github_login(tailnetconf.load(), login)}
 
 
 def run_action(board, data, viewer=None):
@@ -105,7 +114,7 @@ def run_action(board, data, viewer=None):
             raise ActionError("this job isn't waiting on you")
     else:
         raise ActionError("unknown action")
-    env = {**os.environ, "FACTORY_ACTOR": (viewer or {}).get("login", "")}
+    env = {**os.environ, **who_pressed(viewer)}
     if action == "accept":
         env["FACTORY_APPROVAL_VIA"] = "board"  # job checks that its parent really is this board
     argv = [sys.executable, str(root / "factory" / "bin" / "job")] + cmd

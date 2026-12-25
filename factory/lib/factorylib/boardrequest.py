@@ -6,7 +6,8 @@ Page(status, html). It raises SettingsError or ValueError, with the words to sho
     request.query, .data        the address's `?a=b`, and the JSON that was sent
     request.project             the folder of the project they name
     request.config              that project's config.json
-    request.viewer              the Tailscale user, on the phone
+    request.viewer              the Tailscale user, on the phone; with "github" and "github_id" once
+                                that device is signed in
     request.caller              the project of the runner, or the agent, that is asking
 """
 
@@ -23,6 +24,7 @@ from factorylib.settingsfile import SettingsError
 class Answer:
     status: int
     data: Any
+    headers: list = field(default_factory=list)  # [(name, value)], besides the usual ones
 
 
 @dataclass

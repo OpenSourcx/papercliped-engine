@@ -60,6 +60,7 @@ factory/lib/factorylib/files.py
 factory/lib/factorylib/gate.py
 factory/lib/factorylib/github.py
 factory/lib/factorylib/githubchecks.py
+factory/lib/factorylib/githubsignin.py
 factory/lib/factorylib/gitrepo.py
 factory/lib/factorylib/group.py
 factory/lib/factorylib/group_delivery.py
@@ -127,10 +128,12 @@ factory/lib/factorylib/routes_jobs.py
 factory/lib/factorylib/routes_library.py
 factory/lib/factorylib/routes_memory.py
 factory/lib/factorylib/routes_settings.py
+factory/lib/factorylib/routes_signin.py
 factory/lib/factorylib/runner.py
 factory/lib/factorylib/safetext.py
 factory/lib/factorylib/schema.py
 factory/lib/factorylib/servemode.py
+factory/lib/factorylib/service.py
 factory/lib/factorylib/settings.py
 factory/lib/factorylib/settingscheck.py
 factory/lib/factorylib/settingsfile.py
@@ -198,6 +201,7 @@ factory/dashboard/settings-project.js
 factory/dashboard/settings.js
 factory/dashboard/start.js
 factory/dashboard/style.css
+factory/signin.html
 factory/dashboard.html
 factory/graph.html
 factory/library.html

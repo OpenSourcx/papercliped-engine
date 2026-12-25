@@ -86,7 +86,7 @@ def detect(listening=False, probe_fn=None):
     via_windows = bool(exe) and host == "wsl" and exe.lower().endswith(".exe")
     info = {"host": host, "host_label": HOST_LABEL[host], "binary": exe, "via_windows": via_windows,
             "enabled": cfg["enabled"], "port": cfg["port"], "https_port": cfg["https_port"],
-            "allow": cfg["allow"], "serve_mode": machine()["serve"], "listening": bool(listening),
+            "allow": cfg["allow"], "sign_in": cfg["sign_in"], "serve_mode": machine()["serve"], "listening": bool(listening),
             "state": "", "label": "", "detail": "", "next": "", "url": None, "login": None,
             "dns": None, "ips": [], "route": None, "other_mounts": [], "can_enable": False,
             "can_disable": False}

@@ -20,6 +20,7 @@ from factorylib.machine import home
 from factorylib.memproviders import PROVIDERS
 from factorylib.schema import default, setting
 from factorylib.settingsfile import FIXED_ROLES, LENSES
+from factorylib.tailnetconf import GITHUB_NAME
 
 SCOPES = ("project", "personal", "device")
 LEVELS = ("off", "read", "add")
@@ -29,7 +30,6 @@ PRESET = "owner-full"
 PRESET_LABEL = "Full memory for all my agents"
 DEFAULT_URL = default("memory.honcho.base_url")
 ENV_RE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
-LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 ROLE_RE = re.compile(r"[a-z][a-z0-9-]{1,40}")
 
 
@@ -86,7 +86,7 @@ def validate_machine(data):
     if not isinstance(data, dict):
         return ["the memory settings must be an object"]
     owners = data.get("owners")
-    if not isinstance(owners, list) or not all(isinstance(o, str) and LOGIN_RE.fullmatch(o) for o in owners):
+    if not isinstance(owners, list) or not all(isinstance(o, str) and GITHUB_NAME.fullmatch(o) for o in owners):
         errs.append("owners is a list of GitHub logins")
     if data.get("preset") not in (None, PRESET):
         errs.append(f"preset is null or {PRESET!r}")
