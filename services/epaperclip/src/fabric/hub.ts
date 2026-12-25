@@ -747,7 +747,8 @@ export class FabricHub {
       const c = this.candidate(w, Object.values(s.leases));
       const sel = select([c], { companyId, requirements: { ...l.requirements, memoryMb: leaseMemoryMb(l) }, needsInference: l.needsInference });
       if (!sel.ok) throw new HttpError(409, sel.code, sel.reasons.flatMap((r) => r.reasons).join(", "));
-      this.setLease(id, { state: "active", memoryMb: leaseMemoryMb(l), requirements: l.requirements, needsInference: l.needsInference });
+      // Commands may start from here on, so an earlier confirmed stop no longer counts, even if this resume fails.
+      this.setLease(id, { state: "active", releasing: undefined, memoryMb: leaseMemoryMb(l), requirements: l.requirements, needsInference: l.needsInference });
     } else if (l.requirements?.localModel) {
       // It already holds its slot and memory, but the model may have changed since it was admitted.
       const caps = reported(w);

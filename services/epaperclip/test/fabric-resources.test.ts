@@ -254,6 +254,11 @@ describe("worker resource admission", () => {
     failing(h, "ws.ensure");
     const results = await Promise.allSettled([h.hub.resume("co", lease.id), h.hub.resume("co", lease.id)]);
     expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    // A command may have started before the resume failed: a stop asks the worker again.
+    const asked = failing(h, "cancel");
+    expect(await h.hub.stop("co", lease.id)).toMatchObject({ releasing: true });
+    asked.mockRestore();
+    expect(await h.hub.stop("co", lease.id)).toMatchObject({ releasing: false });
     expect(await h.hub.resume("co", lease.id)).toMatchObject({ state: "active" });
   });
   describe("taking a kept lease back for a local model", () => {
