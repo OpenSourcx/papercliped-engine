@@ -77,9 +77,16 @@ export function UseWorkerModal({ onClose }: { onClose: () => void }) {
           <label className="flex items-center gap-3 min-h-11 text-sm"><input type="checkbox" className="h-5 w-5 accent-(--accent)" checked={gpu} onChange={(e) => setGpu(e.target.checked)} />Needs a GPU</label>
           <div className="grid sm:grid-cols-2 gap-3">
             <Field label="Architecture" htmlFor="use-arch"><Select id="use-arch" value={arch} onChange={(e) => setArch(e.target.value)}><option value="">Any</option>{arches.map((a) => <option key={a} value={a}>{a}</option>)}</Select></Field>
-            <Field label="Local model" htmlFor="use-model" hint={models.length > 0 ? "Only models that passed the coding check on a worker. Leave empty for cloud models." : <>No model has passed the coding check yet. Drain a worker, run <code className="font-mono">sudo epaperclip-worker install-aider</code> and then <code className="font-mono">sudo epaperclip-worker qualify --model &lt;model-id&gt;</code> with a supported model it has pulled. Then refresh its capabilities and select Stop draining, or it takes no jobs. Leave out sudo for a per-user install. Not needed for cloud models.</>}>
+            <Field label="Local model" htmlFor="use-model" hint={models.length > 0 ? "Only models that passed the coding check on a worker. Leave empty for cloud models." : undefined}>
               <Select id="use-model" value={model} onChange={(e) => setModel(e.target.value)}><option value="">None needed</option>{models.map((m) => <option key={m} value={m}>{m}</option>)}</Select>
             </Field>
+            {models.length === 0 && (
+              <div className="sm:col-span-2 min-w-0 text-xs text-ink-3">
+                <p>No model has passed the coding check yet. Drain a worker, then run these on it with a supported model it has pulled:</p>
+                <pre tabIndex={0} aria-label="Commands for the coding check" className="my-1.5 overflow-x-auto font-mono text-ink-2"><code className="block">sudo epaperclip-worker install-aider</code><code className="block">sudo epaperclip-worker qualify --model &lt;model-id&gt;</code></pre>
+                <p>Then refresh its capabilities and select Stop draining.</p>
+              </div>
+            )}
           </div>
           <Field label="Memory per job (MiB)" htmlFor="use-mem" hint="Reserved while the job runs, in addition to system headroom. Swap does not add capacity."><Input id="use-mem" type="number" inputMode="numeric" min={1} value={minMem} onChange={(e) => setMinMem(e.target.value)} placeholder="512, or the local model's larger minimum" className="font-mono" /></Field>
           <div role="group" aria-label="Required tools">

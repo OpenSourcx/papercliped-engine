@@ -8,7 +8,7 @@ The Linux service installer supports amd64 and arm64, Node.js 22+, and systemd. 
 
 Use the existing signed worker release and `deploy/worker/install.sh`. Its `--check`, verified `--tarball`, `--user`, upgrade, rollback and uninstall paths remain intact. The node keeps its identity, configuration and workspaces on upgrades. Pair it with the existing console's Workers → Add worker flow and scope it to the intended organizations. Tailscale is optional; the worker makes an outbound authenticated connection using a configured transport.
 
-Tools must be installed for the worker's execution account. A binary in `/home/miah/.local/bin` does not qualify the system account `epaperclip-worker`. The installed command wrapper changes to the service account when invoked through sudo:
+Tools must be installed for the worker's execution account. A binary in `/home/miah/.local/bin` does not qualify the system account `epaperclip-worker`. The installed command wrapper changes to the service account when invoked through sudo. For a per-user install, leave out `sudo` in all the commands below:
 
 ```sh
 sudo epaperclip-worker install-aider
