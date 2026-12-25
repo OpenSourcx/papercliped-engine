@@ -114,6 +114,31 @@ describe("inference gate", () => {
     expect(up.seen.max).toBe(1);
     expect(await (await fetch(base + "/epaperclip/health")).json()).toMatchObject({ gate: true, maxContext: 4096, running: 0 });
   });
+  it.each(["/v1/messages", "/v1/systemone", "/v1/audio/speech"])("queues %s with native requests", async (path) => {
+    const up = await fakeOllama(100);
+    const { base } = await gateFor(up.url, 1, 4096);
+    await Promise.all([path, "/api/chat"].map((p) => fetch(base + p, { method: "POST", body: JSON.stringify({ model: "m" }) })));
+    expect(up.seen.max).toBe(1);
+  });
+  it.each(["/v1/audio/transcriptions", "/v1/audio/translations"])("gives an upload to %s a slot and forwards it byte for byte", async (path) => {
+    let g: Gate;
+    const got: { body?: Buffer; type?: string; running?: number } = {};
+    const s = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      Object.assign(got, { body: Buffer.concat(chunks), type: req.headers["content-type"], running: g.stats().running });
+      res.end("{}");
+    });
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    closers.push(() => { s.closeAllConnections(); s.close(); });
+    const made = await gateFor(`http://127.0.0.1:${(s.address() as AddressInfo).port}`, 1, 4096);
+    g = made.g;
+    const body = Buffer.from([0, 255, 13, 10, 123, 128, 0, 45, 45]);
+    const r = await fetch(made.base + path, { method: "POST", headers: { "content-type": "multipart/form-data; boundary=x" }, body });
+    expect(r.status).toBe(200);
+    expect(got).toEqual({ body, type: "multipart/form-data; boundary=x", running: 1 });
+    expect(g.stats().running).toBe(0);
+  });
   it("rejects unsafe contexts and failed memory admission without leaking a slot", async () => {
     const up = await fakeOllama(1);
     const g = new Gate(1);

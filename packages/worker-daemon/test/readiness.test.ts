@@ -1,13 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { cgroupMemory, parseMeminfo, parseVmStat } from "../src/memory.ts";
-import { commandEnvironment, inferenceEnvironment } from "../src/environment.ts";
+import { commandEnvironment, inferenceEnvironment, workerPath } from "../src/environment.ts";
 import { qualifyCoding, readQualifications, type QualificationExec } from "../src/qualification.ts";
 import { contextLimit, type Capabilities } from "@papercliped-engine/worker-fabric";
-import { modelsChanged, networks, runningModels } from "../src/caps.ts";
+import { detectTools, modelsChanged, networks, runningModels } from "../src/caps.ts";
 
 const caps: Capabilities = {
   os: { name: "Ubuntu", version: "24" }, arch: "arm64", hostname: "orion",
@@ -93,6 +93,41 @@ describe("worker readiness", () => {
     try { expect((await qualifyCoding({ dir, caps, model: "qwen2.5-coder:3b", gatePort: 11435, execute, fetchFn: health })).passed).toBe(false); }
     finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  it.each([
+    ["claims a pass and exits", "import os, sys\nsys.stderr.write('Ran 2 tests in 0.0s\\n\\nOK\\n')\nsys.stderr.flush()\nos._exit(0)\n"],
+    ["prints results of its own", "import os\nprint('slug-v1-results []', flush=True)\nos.write(1, b'slug-v1-results []\\n')\ndef slugify(text): return text\n"],
+  ])("does not pass generated code that %s", async (_name, code) => {
+    const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
+    const execute: QualificationExec = async (command, args, cwd, env) => {
+      if (command === "aider") { writeFileSync(join(cwd, "slug.py"), code); writeFileSync(join(cwd, ".aider.chat.history.md"), "lunchvoice-hub"); return { ok: true, output: "" }; }
+      // Nothing that holds an expected answer is within its reach.
+      expect(readdirSync(cwd)).toEqual(["slug.py"]);
+      expect(args.join(" ")).not.toContain("lunchvoice-hub");
+      return new Promise((resolve) => execFile(command, args, { cwd, env }, (e, out, err) => resolve({ ok: !e, output: out + err })));
+    };
+    try { expect((await qualifyCoding({ dir, caps, model: "qwen2.5-coder:3b", gatePort: 11435, execute, fetchFn: health })).passed).toBe(false); }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("prefers the pinned Aider to a global one, and the worker's own Node to any other", async () => {
+    const home = mkdtempSync(join(tmpdir(), "epw-home-"));
+    const own = { HOME: process.env.HOME, execPath: process.execPath };
+    const program = (dir: string, name: string, version: string) => { mkdirSync(join(home, dir), { recursive: true }); writeFileSync(join(home, dir, name), `#!/bin/sh\necho ${version}\n`); chmodSync(join(home, dir, name), 0o755); };
+    try {
+      program("node/bin", "aider", "0.10.0");
+      program(".local/bin", "aider", "0.20.0");
+      program(".local/bin", "node", "1.0.0");
+      program(".local/share/epaperclip/bin", "aider", "0.86.2");
+      symlinkSync(own.execPath, join(home, "node/bin/node"));
+      process.env.HOME = home;
+      process.execPath = join(home, "node/bin/node");
+      const which = (name: string) => execFileSync("/bin/sh", ["-c", `command -v ${name}`], { env: { PATH: workerPath() }, encoding: "utf8" }).trim();
+      expect(which("aider")).toBe(join(home, ".local/share/epaperclip/bin/aider"));
+      expect(which("node")).toBe(join(home, "node/bin/node"));
+      expect((await detectTools()).aider).toBe("0.86.2");
+      // The same PATH reaches jobs.
+      expect(commandEnvironment(inferenceEnvironment(null), {}).PATH).toBe(workerPath());
+    } finally { process.env.HOME = own.HOME; process.execPath = own.execPath; rmSync(home, { recursive: true, force: true }); }
+  }, 30_000);
   it("refuses to qualify when the running gate serves another model endpoint", async () => {
     const other = { ...caps, inference: { ...caps.inference!, url: "http://moved:11434" } };
     await expect(qualifyCoding({ dir: "/unused", caps: other, model: "qwen2.5-coder:3b", gatePort: 11435, fetchFn: health })).rejects.toThrow(/endpoint differs/);

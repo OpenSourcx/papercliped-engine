@@ -10,7 +10,9 @@ aider_env="$HOME/.local/share/epaperclip/aider-0.86.2"
 python3 -m venv "$aider_env"
 "$aider_env/bin/python" -m pip install --disable-pip-version-check 'aider-chat==0.86.2'
 "$aider_env/bin/aider" --version
-mkdir -p "$HOME/.local/bin"
-ln -sfn "$aider_env/bin/aider" "$HOME/.local/bin/aider"
+# The worker puts this folder first on its PATH (packages/worker-daemon/src/environment.ts). Keep only pinned tools in it.
+tools="$HOME/.local/share/epaperclip/bin"
+mkdir -p "$tools"
+ln -sfn "$aider_env/bin/aider" "$tools/aider"
 echo 'Aider is installed for this account. No model was loaded or qualified.'
 echo 'With the worker drained and its inference gate running: epaperclip-worker qualify --model qwen2.5-coder:3b'

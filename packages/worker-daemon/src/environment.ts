@@ -1,10 +1,13 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-/** Resolve tools as the service account, not as the person who installed the daemon. */
+/**
+ * Resolve tools as the service account, not as the person who installed the daemon. The first folder holds only what
+ * install-aider.sh links there, so the pinned Aider wins over a global one and the worker's own Node over any other.
+ */
 export function workerPath() {
   const home = process.env.HOME ?? "";
-  return [dirname(process.execPath), home ? join(home, ".local", "bin") : "", ...(process.env.PATH ?? "").split(":")]
+  return [home ? join(home, ".local", "share", "epaperclip", "bin") : "", dirname(process.execPath), home ? join(home, ".local", "bin") : "", ...(process.env.PATH ?? "").split(":")]
     .filter((d, i, a) => d && existsSync(d) && a.indexOf(d) === i).join(":");
 }
 

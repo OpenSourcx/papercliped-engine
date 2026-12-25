@@ -179,5 +179,26 @@ check "it installs for the user, then runs the worker's own connect (which rejec
 wk connect --user not-a-real-pairing-code
 check "a second connect doesn't reinstall, and still reaches the pairing step" bash -c "[ '$RC' -ne 0 ] && grep -q 'already installed' '$H/out' && ! grep -q 'verified' '$H/out' && grep -q '1/4  Looking at this machine' '$H/out'"
 
+echo "scenario: install-aider links the pinned Aider where the worker looks first"
+new_host aider
+export HOME="$H/home"; mkdir -p "$HOME/.local/bin" "$H/nodebin"
+printf '#!/bin/sh\necho 1000\n' > "$H/bin/id"
+# Stand-in for Python: `-m venv DIR` makes a venv whose pip does nothing and whose Aider reports the pinned version.
+cat > "$H/bin/python3" <<'PY'
+#!/bin/sh
+[ "$1 $2" = "-m venv" ] || { echo "Python 3.12.0"; exit 0; }
+mkdir -p "$3/bin"
+printf '#!/bin/sh\nexit 0\n' > "$3/bin/python"
+printf '#!/bin/sh\necho "aider 0.86.2"\n' > "$3/bin/aider"
+chmod +x "$3/bin/python" "$3/bin/aider"
+PY
+chmod +x "$H/bin/python3"
+ln -s "$(node -p process.execPath)" "$H/nodebin/node"
+for d in "$H/nodebin" "$HOME/.local/bin"; do printf '#!/bin/sh\necho "aider 0.10.0"\n' > "$d/aider"; chmod +x "$d/aider"; done
+bash "$PKG/install-aider.sh" >"$H/out" 2>&1 && ok "install-aider succeeds" || bad "install-aider succeeds"
+check "the account's own Aider is left alone" grep -q "0.10.0" "$HOME/.local/bin/aider"
+PATH="$H/nodebin:$PATH" EPW_DIR="$H/data" node "$PKG/epaperclip-worker.mjs" caps >"$H/out" 2>&1
+check "the packaged worker reports the pinned version, not the global one" grep -q '"aider": "0.86.2"' "$H/out"
+
 echo; echo "worker installer: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -2,7 +2,9 @@ import { createServer, request as httpRequest, type Server } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { codingProfile } from "@papercliped-engine/worker-fabric";
 
-const GENERATING = /^\/(api\/(generate|chat|embed|embeddings)|v1\/(chat\/completions|completions|embeddings|responses))$/;
+const GENERATING = /^\/(api\/(generate|chat|embed|embeddings)|v1\/(chat\/completions|completions|embeddings|responses|messages|systemone|audio\/(speech|transcriptions|translations)))$/;
+/** File uploads: they take a slot, but the body is not JSON and goes on unchanged. */
+const UPLOAD = /^\/v1\/audio\/(transcriptions|translations)$/;
 
 /** One bounded FIFO shared by native Ollama, Aider and OpenAI-compatible local clients. */
 export class Gate {
@@ -63,7 +65,7 @@ export class Gate {
         }
         let body = Buffer.concat(chunks);
         let model = "";
-        if (GENERATING.test(path) && req.method === "POST") {
+        if (GENERATING.test(path) && !UPLOAD.test(path) && req.method === "POST") {
           let data: Record<string, any>;
           try { data = JSON.parse(body.toString("utf8")); }
           catch { return fail(400, "expected a JSON inference request"); }
