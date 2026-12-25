@@ -27,7 +27,7 @@ Tracked file counts, top level:
 | [`.github/`](../.github/) | 9 | Workflows, dependabot, PR and issue templates. |
 | [`marketplace/`](../marketplace/) | 2 | Published plugin catalog material and key rotation notes. |
 | [`engine/`](../engine/) | 2 | The pinned upstream Paperclip version and its lockfile. **Not a source fork.** |
-| [`factory/`](../factory/) | 19 | The vendored software factory that builds issues into PRs (see [AGENTS.md](../AGENTS.md#software-factory)). |
+| [`factory/`](../factory/) | 183 | The vendored software factory that builds issues into PRs (see [AGENTS.md](../AGENTS.md#software-factory)). |
 | [`.claude/`](../.claude/) | 14 | Claude Code agent skills and settings. |
 | [`.agents/`](../.agents/) | 3 | Agent skills shared with other harnesses. |
 

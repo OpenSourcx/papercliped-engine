@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14151b">
+<meta name="color-scheme" content="dark">
+<title>Software Factory · Skills</title>
+<style>
+  :root {
+    --bg: #14151b; --card: #20222c; --line: #2b2e3b; --text: #e4e5ea; --muted: #9ba0b4;
+    --active: #8be9fd; --pass: #50fa7b; --human: #ff7b7b;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1100px; padding: 24px 16px 48px; background: var(--bg); color: var(--text);
+         font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 12px; } h2 { font-size: 15px; margin: 28px 0 4px; } h3 { font-size: 14px; margin: 18px 0 8px; color: var(--muted); }
+  p { margin: 0 0 10px; max-width: 70ch; } a { color: var(--active); }
+  :focus-visible { outline: 2px solid var(--active); outline-offset: 2px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .bar a, select, input { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; text-decoration: none; max-width: 100%; }
+  input { flex: 1 1 200px; min-width: 0; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+  li { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; overflow-wrap: anywhere; }
+  li b { font-family: var(--mono); font-weight: 600; } li p { margin: 4px 0; }
+  .m { font-size: 12px; color: var(--muted); }
+  .on { color: var(--pass); } .bad { color: var(--human); }
+  dl { margin: 0; } dt { font-weight: 600; margin-top: 10px; } dd { margin: 0; max-width: 75ch; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Skills and words</h1>
+  <nav class="bar" aria-label="Factory views"><a id="back" href="./">Board</a><a href="#skills">Skills</a><a href="#words">Words</a>
+    <label for="project" class="m">Project</label><select id="project"></select></nav>
+</header>
+<main>
+  <section aria-labelledby="skills">
+    <h2 id="skills" tabindex="-1">Skills</h2>
+    <p>A skill is written guidance for a role. It never gives a role tools, permissions or approvals. Opening this page loads and changes nothing.</p>
+    <p class="m"><b>Listed</b>: a link for you to read; no job can load it. <b>Reviewed</b>: Factory's own checked copy, which a role may load once the project names it in <code>skill_choice</code>.</p>
+    <div class="bar"><label for="find" class="m">Find</label><input id="find" type="search" autocomplete="off"></div>
+    <p id="count" class="m" role="status"></p>
+    <div id="list"></div>
+  </section>
+  <section aria-labelledby="words">
+    <h2 id="words" tabindex="-1">Words</h2>
+    <p>What Factory means by each word.</p>
+    <dl id="terms"></dl>
+    <p class="m" style="margin-top:14px">Others may mean something else by the same word: see Matt Pocock's
+      <a href="https://github.com/mattpocock/dictionary-of-ai-coding/blob/8a56b8ae80dd184f83a958e898516bff52653633/README.md" target="_blank" rel="noopener noreferrer">Dictionary of AI Coding</a> (another site).</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+let data = { skills: [], words: [] }
+
+const STATE = { own: 'Part of Factory', reviewed: 'Reviewed', listed: 'Listed' }
+
+function card(s) {
+  const on = s.on.length ? ` · <span class="on">on for ${esc(s.on.join(', '))}</span>` : s.status === 'reviewed' ? ' · off here' : ''
+  const from = [s.publisher, s.license && `licence: ${s.license}`, s.revision && `revision ${s.revision.slice(0, 7)}`].filter(Boolean).join(' · ')
+  return `<li><b>${esc(s.id)}</b><p>For: ${esc(s.use)}</p>
+    <div class="m">${STATE[s.status]}${s.roles.length ? ` for ${esc(s.roles.join(', '))}` : ''}${on}</div>
+    ${s.note ? `<div class="m">${esc(s.note)}</div>` : ''}
+    <div class="m">${esc(from)}${/^https:\/\//.test(s.source) ? ` · <a href="${esc(s.source)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(`Source of ${s.id}, on another site`)}">source</a>` : ''}</div></li>`
+}
+
+function list(skills, find) {
+  const want = find.trim().toLowerCase()
+  const shown = skills.filter((s) => !want || [s.id, s.kind, s.use, s.publisher, STATE[s.status]].join(' ').toLowerCase().includes(want))
+  const kinds = [...new Set(shown.map((s) => s.kind))]
+  return { count: shown.length, html: kinds.map((k) => `<h3>${esc(k)}</h3><ul>${shown.filter((s) => s.kind === k).map(card).join('')}</ul>`).join('') }
+}
+
+function draw() {
+  const { count, html } = list(data.skills, $('find').value)
+  $('list').innerHTML = html
+  $('count').textContent = `${count} of ${data.skills.length} skills`
+}
+
+async function load() {
+  const wanted = $('project').value || new URLSearchParams(location.hash.slice(1)).get('project') || ''
+  try {
+    const res = await fetch(`api/library${wanted ? `?project=${encodeURIComponent(wanted)}` : ''}`, { cache: 'no-store' })
+    const said = await res.json()
+    if (!res.ok) throw new Error(said.error)
+    data = said
+    $('project').innerHTML = data.projects.map((p) => `<option ${p === data.project ? 'selected' : ''}>${esc(p)}</option>`).join('')
+    $('back').href = `./#project=${encodeURIComponent(data.project)}`
+    $('terms').innerHTML = data.words.map((w) => `<dt>${esc(w.word)}</dt><dd>${esc(w.means)}</dd>`).join('')
+    draw()
+  } catch (e) {
+    $('count').innerHTML = `<span class="bad">Couldn't read the list: ${esc(e.message)}</span>`
+  }
+}
+
+$('find').addEventListener('input', draw)
+$('project').addEventListener('change', load)
+load()
+</script>
+</body>
+</html>

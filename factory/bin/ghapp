@@ -1,0 +1,1697 @@
+#!/usr/bin/env python3
+"""Software Factory's GitHub App broker: the one place the App's key lives.
+
+The broker runs as its own process (best as its own OS user), outside agent
+shells and worktrees. It reads the App's private key, signs a short JWT, checks
+that the App is installed where the broker's own config says, and mints
+installation tokens scoped to ONE repository and the fewest permissions an
+operation needs. Tokens never leave the broker: it opens Factory PRs, marks them
+ready, brings them up to date and merges them itself, after checking GitHub's
+side of every rule. Factory's job tool talks to it over a Unix socket and gets
+answers, never tokens or keys.
+
+Usage:
+  ghapp serve --config <broker.json>         run the broker
+  ghapp check-config --config <broker.json>  check the config and key file (no network)
+  ghapp status [--socket <path>] <owner/repo>
+                                             ask the broker about the App's install for a repo
+  ghapp check [--socket <path>] <owner/repo> <pr> <head-sha>
+                                             the merge verdict for a PR head, without merging
+
+broker.json (keep it outside every repo, mode 600, owned by the broker's user):
+  {
+    "app_id": 6293921,
+    "private_key_path": "/home/factory-cred/keys/software-factory.pem",
+    "socket": "/run/factory-ghapp/broker.sock",
+    "socket_mode": "0660",
+    "socket_group": "factory-coord",
+    "allowed_uids": [1001],
+    "worker_uids": [1002],
+    "log": "/home/factory-cred/ghapp.log",
+    "repos": {
+      "OpenSourcx/papercliped-engine": {"installation_id": 12345678, "base": "main",
+                                        "branch_prefix": "factory/", "auto_merge": false,
+                                        "merge_methods": ["merge"], "deny_paths": []}
+    }
+  }
+
+Who may call it. allowed_uids are the coordinator accounts (the account that runs
+Factory's runner, board and job tool); worker_uids are the accounts agents run
+as. The two lists must not overlap and must not hold the broker's own uid: a
+shared account can't be told apart from its agents, so the broker refuses to
+start. With socket_mode 0660 the socket's group is socket_group, and every member
+of that group must be a coordinator (or the broker itself). Each caller is checked by the kernel's peer
+credentials and by /proc: its uid must be a coordinator's, the same in all four
+uid slots, and in the broker's own PID namespace (a container is refused).
+
+Factory-enforced CI (opt-in, per repo, only where GitHub can't show branch rules,
+such as a private repo on the Free plan). The broker then checks an exact list of
+GitHub Actions jobs itself instead of GitHub's required checks:
+    "factory_ci": {"enabled": true, "provider": "github-actions",
+                   "checks": [{"workflow": ".github/workflows/pr-checks.yml",
+                               "workflow_id": 394558966,
+                               "job": "Brain, changelog, tests, build"}],
+                   "gate_paths": ["package.json", "scripts/*"]}
+plus a non-empty deny_paths for production and deploy files. It only gates
+merges the App makes: anyone with write access can still merge by hand.
+
+Every rule fails closed: a repo or install the config doesn't name, a key file
+others can read or that sits in a git checkout, a base branch without branch
+rules or required checks (unless Factory-enforced CI is on and GitHub refuses
+to show rules), a missing, pending, failing, skipped, cancelled, stale,
+duplicated or forged check, a changed workflow, a moved head, a PR the App
+didn't open, a fork, a draft, an expired or refused token. Each refusal says
+why, with every token and key redacted.
+"""
+
+import base64
+import fnmatch
+import json
+import os
+try:  # Linux and macOS; the broker itself needs Linux (SO_PEERCRED)
+    import fcntl
+    import grp
+    import pwd
+except ImportError:  # pragma: no cover - Windows can still run the client
+    fcntl = grp = pwd = None
+import re
+import socket
+import socketserver
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+API_VERSION = "2022-11-28"
+MAX_REQUEST = 64 * 1024
+OPS = {"status", "open_pr", "ready", "check", "update_branch", "merge", "publish_group", "push", "comment", "label",
+       "close_pr", "member_approval", "group_pr", "group_base"}
+LABEL = re.compile(r"factory(:[a-z0-9-]{1,40})?")  # the only labels the App sets or clears
+# The fewest permissions each operation needs. GitHub refuses to mint more than
+# the App has; the broker refuses a token that comes back with more than asked.
+PERMS = {
+    "status": {"metadata": "read"},
+    "member_approval": {"metadata": "read", "issues": "read"},
+    "group_base": {"metadata": "read", "contents": "read"},
+    "group_pr": {"metadata": "read", "pull_requests": "read"},
+    "open_pr": {"metadata": "read", "contents": "read", "pull_requests": "write"},
+    # GitHub's GraphQL markPullRequestReadyForReview also needs contents:write (tested 2026-12-21).
+    "ready": {"metadata": "read", "contents": "write", "pull_requests": "write"},
+    # Pushes ONE group branch (never a base branch) and nothing else: see op_publish_group.
+    "publish_group": {"metadata": "read", "contents": "write", "pull_requests": "write"},
+    "check": {"metadata": "read", "contents": "read", "pull_requests": "read",
+              "checks": "read", "statuses": "read"},
+    # push writes one branch under the repo's branch_prefix and nothing else; no workflows, no admin.
+    "push": {"metadata": "read", "contents": "write"},
+    "comment": {"metadata": "read", "issues": "write", "pull_requests": "write"},
+    "label": {"metadata": "read", "issues": "write", "pull_requests": "write"},
+    # close_pr also deletes the job branch, which needs contents:write.
+    "close_pr": {"metadata": "read", "contents": "write", "pull_requests": "write"},
+    "update_branch": {"metadata": "read", "contents": "write", "pull_requests": "write",
+                      "checks": "read", "statuses": "read"},
+    "merge": {"metadata": "read", "contents": "write", "pull_requests": "write",
+              "checks": "read", "statuses": "read"},
+}
+# Factory-enforced CI reads workflow runs and jobs too (Actions: read), only for
+# the repos that opt in, and only in the operations that judge checks.
+CI_OPS = {"check", "update_branch", "merge"}
+ACTIONS_APP_ID = 15368  # GitHub Actions' own app: the only provider Factory-enforced CI trusts
+WORKFLOW = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$")
+LEVEL = {"read": 1, "write": 2, "admin": 3}
+REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
+FAILED = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale",
+          "neutral", "skipped"}  # only `success` satisfies a required check here
+
+# ---- Redaction ---------------------------------------------------------------
+
+_SECRET = [
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S),
+    re.compile(r"\b(?:ghs|ghp|gho|ghu|ghr|ghi)_[A-Za-z0-9_]{16,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?i)(authorization:\s*(?:bearer|token)\s+)\S+"),
+    re.compile(r"(?i)(x-access-token:)[^@\s]+"),
+]
+
+
+def redact(value):
+    """Strip tokens, JWTs and private keys out of text, or out of every string in a
+    dict or list. Used on everything the broker logs or answers, and on every
+    broker message the job tool shows."""
+    if isinstance(value, dict):
+        return {k: redact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    for pat in _SECRET:
+        value = pat.sub(lambda m: (m.group(1) if m.lastindex and m.group(1) and not
+                                   m.group(1).startswith("-----END") else "") + "[redacted]", value)
+    return value
+
+
+class BrokerError(Exception):
+    """A refusal or failure the caller sees, already redacted."""
+
+    def __init__(self, msg, code="refused"):
+        super().__init__(redact(str(msg)))
+        self.code = code
+
+
+# ---- Config ------------------------------------------------------------------
+
+
+def _inside_git_checkout(path):
+    for parent in [path, *path.parents]:
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
+def check_parents(path, what):
+    """Every folder above the key and the config must belong to root or the broker's
+    user and be writable only by its owner (a root-owned sticky folder like /tmp is
+    fine), so nobody else can swap the file out from under the broker."""
+    for d in Path(path).resolve().parents:
+        try:
+            st = os.stat(d)
+        except OSError as e:
+            raise BrokerError(f"can't check the folder {d} above the {what}: {e.strerror}", "config")
+        if hasattr(os, "getuid") and st.st_uid not in (0, os.getuid()):
+            raise BrokerError(f"the folder {d} above the {what} belongs to uid {st.st_uid}; every folder above it "
+                              "must belong to root or the broker's own account", "config")
+        if st.st_mode & 0o022 and not (st.st_mode & stat.S_ISVTX and st.st_uid == 0):
+            raise BrokerError(f"the folder {d} above the {what} is writable by others "
+                              f"(mode {oct(st.st_mode & 0o7777)}); chmod go-w it", "config")
+
+
+def _uid_list(conf, key, what):
+    uids = conf.get(key)
+    if not isinstance(uids, list) or not uids or not all(isinstance(u, int) and not isinstance(u, bool) and u >= 0
+                                                         for u in uids):
+        raise BrokerError(f"broker config: {key} must list {what}", "config")
+    return sorted(set(uids))
+
+
+def socket_group_members(gid):
+    """The uids that hold `gid` through /etc/group or as their primary group."""
+    g = grp.getgrgid(gid)
+    members = set()
+    for name in g.gr_mem:
+        try:
+            members.add(pwd.getpwnam(name).pw_uid)
+        except KeyError:
+            raise BrokerError(f"socket_group {g.gr_name} lists {name!r}, which isn't an account here", "config")
+    members |= {pw.pw_uid for pw in pwd.getpwall() if pw.pw_gid == gid}
+    return members
+
+
+def load_config(path, as_uid=None):
+    """Read and check broker.json. Raises BrokerError on anything unsafe. as_uid is
+    the uid the broker runs as (this process's by default; tests pass a stand-in so
+    they can play the coordinator from the same process)."""
+    path = Path(path).expanduser()
+    me = os.getuid() if as_uid is None else int(as_uid)
+    try:
+        st = path.stat()
+        conf = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise BrokerError(f"can't read the broker config {path}: {e}", "config")
+    if not isinstance(conf, dict):
+        raise BrokerError("the broker config must be a JSON object", "config")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise BrokerError(f"{path} belongs to another user; the broker's user must own its config", "config")
+    if st.st_mode & 0o077:
+        raise BrokerError(f"{path} can be read or written by others (mode {oct(st.st_mode & 0o777)}); chmod 600 it",
+                          "config")
+    check_parents(path, "broker config")
+    try:
+        conf["app_id"] = int(conf["app_id"])
+    except (KeyError, TypeError, ValueError):
+        raise BrokerError("broker config: app_id must be the App's numeric ID", "config")
+    key = Path(str(conf.get("private_key_path") or "")).expanduser()
+    if not conf.get("private_key_path") or not key.is_absolute():
+        raise BrokerError("broker config: private_key_path must be an absolute path", "config")
+    check_key_file(key)
+    conf["private_key_path"] = str(key)
+    if not conf.get("socket"):
+        raise BrokerError("broker config: socket is required", "config")
+    conf["socket"] = str(Path(conf["socket"]).expanduser())
+    uids = _uid_list(conf, "allowed_uids", "the coordinator account uids allowed to call the broker")
+    workers = _uid_list(conf, "worker_uids", "the uids agents run as (they're refused, and the lists are checked "
+                                             "against each other)")
+    if set(uids) & set(workers):
+        raise BrokerError("broker config: uid(s) " + ", ".join(map(str, sorted(set(uids) & set(workers))))
+                          + " are in both allowed_uids and worker_uids; agents must run as an account the "
+                          "broker never answers", "config")
+    if me in uids or me in workers:
+        raise BrokerError(f"the broker runs as uid {me}, which is also a {'coordinator' if me in uids else 'worker'} "
+                          "uid. A shared account can't be told apart from its agents; run the broker as its own "
+                          "account", "config")
+    conf["allowed_uids"], conf["worker_uids"] = uids, workers
+    try:
+        mode = int(str(conf.get("socket_mode", "0600")), 8)
+    except ValueError:
+        raise BrokerError("broker config: socket_mode must be \"0600\" or \"0660\"", "config")
+    if mode not in (0o600, 0o660):
+        raise BrokerError("broker config: socket_mode must be \"0600\" or \"0660\" (never world-accessible)", "config")
+    conf["socket_mode"], conf["socket_gid"] = mode, None
+    if mode & 0o060:
+        group = conf.get("socket_group")
+        if grp is None or group in (None, ""):
+            raise BrokerError("broker config: socket_mode 0660 needs socket_group, a group only coordinators are in",
+                              "config")
+        try:
+            gid = grp.getgrnam(group).gr_gid if isinstance(group, str) and not group.isdigit() else int(group)
+            grp.getgrgid(gid)
+        except (KeyError, ValueError):
+            raise BrokerError(f"broker config: socket_group {group!r} isn't a group on this machine", "config")
+        members = socket_group_members(gid)
+        if members & set(workers):
+            raise BrokerError(f"socket_group {group} includes worker uid(s) "
+                              + ", ".join(map(str, sorted(members & set(workers))))
+                              + "; agents could open the broker socket", "config")
+        stray = sorted(members - set(uids) - {me})
+        if stray:
+            raise BrokerError(f"socket_group {group} includes uid(s) {', '.join(map(str, stray))}, which aren't "
+                              "coordinators; only coordinator accounts may be in it", "config")
+        conf["socket_gid"] = gid
+    api = conf.setdefault("api_url", "https://api.github.com").rstrip("/")
+    u = urllib.parse.urlparse(api)
+    if not (u.scheme == "https" or (u.scheme == "http" and u.hostname in {"127.0.0.1", "localhost"})):
+        raise BrokerError("broker config: api_url must be https (http only for a local test server)", "config")
+    conf["api_url"] = api
+    conf["min_token_seconds"] = int(conf.get("min_token_seconds", 300))
+    repos = conf.get("repos")
+    if not isinstance(repos, dict) or not repos:
+        raise BrokerError("broker config: repos must name each owner/repo the App may act on", "config")
+    clean = {}
+    for name, rc in repos.items():
+        if not REPO.match(name) or not isinstance(rc, dict):
+            raise BrokerError(f"broker config: bad repo entry {name!r}", "config")
+        try:
+            inst = int(rc["installation_id"])
+        except (KeyError, TypeError, ValueError):
+            raise BrokerError(f"broker config: {name} needs its installation_id", "config")
+        base = rc.get("base") or "main"
+        prefix = rc.get("branch_prefix", "factory/")
+        if not BRANCH.match(base) or not prefix or not BRANCH.match(prefix):
+            raise BrokerError(f"broker config: {name} has a bad base or branch_prefix", "config")
+        methods = rc.get("merge_methods") or ["merge", "squash"]
+        if not set(methods) <= {"merge", "squash", "rebase"}:
+            raise BrokerError(f"broker config: {name} merge_methods can only be merge, squash, rebase", "config")
+        deny = rc.get("deny_paths") or []
+        if not isinstance(deny, list) or not all(isinstance(x, str) and x for x in deny):
+            raise BrokerError(f"broker config: {name} deny_paths must be a list of path patterns", "config")
+        out = {"name": name, "installation_id": inst, "base": base, "branch_prefix": prefix,
+               "group_publish": push_source(name, rc, "group_publish"), "push": push_source(name, rc, "push"),
+               "auto_merge": rc.get("auto_merge") is True, "merge_methods": methods,
+               "require_checks": rc.get("require_checks", True) is not False, "deny_paths": list(deny)}
+        founder = rc.get("member_approval_founder")
+        if founder is not None and (not isinstance(founder, dict)
+                or not re.fullmatch(r"[A-Za-z0-9-]+", str(founder.get("login", "")))
+                or type(founder.get("id")) is not int or founder["id"] <= 0):
+            raise BrokerError("member_approval_founder requires login and numeric account id", "config")
+        out["member_approval_founder"] = founder
+        out["factory_ci"] = factory_ci_conf(name, rc, out)
+        clean[name.lower()] = out
+    conf["repos"] = clean
+    return conf
+
+
+def push_source(name, rc, key):
+    """A repo's `push` or `group_publish` block: where the broker reads the commits it pushes,
+    and where it sends them. None when the block isn't there, which leaves that operation off."""
+    block = rc.get(key)
+    if block is None:
+        return None
+    if not isinstance(block, dict) or not isinstance(block.get("git_dir"), str) or \
+            not os.path.isabs(block["git_dir"]) or ".." in Path(block["git_dir"]).parts:
+        raise BrokerError(f"broker config: {name} {key} needs an absolute git_dir", "config")
+    url = block.get("git_url") or "https://github.com/{repo}.git"
+    if not isinstance(url, str) or not (url.startswith("https://") or os.path.isabs(url)):
+        raise BrokerError(f"broker config: {name} {key} git_url must be https (or a local path "
+                          "for a test remote)", "config")
+    return {"git_dir": block["git_dir"], "git_url": url}
+
+
+def factory_ci_conf(name, rc, out):
+    """The repo's Factory-enforced CI, or None. Opt-in only: enabled must be exactly
+    true, with an exact, non-empty list of GitHub Actions jobs (workflow file,
+    workflow id and job name), the CI and gate files whose change keeps a PR from
+    merging on its own, and the production and deploy files in deny_paths."""
+    fc = rc.get("factory_ci")
+    if fc is None:
+        return None
+    if not isinstance(fc, dict) or fc.get("enabled") not in (True, False):
+        raise BrokerError(f"broker config: {name} factory_ci needs \"enabled\": true or false", "config")
+    if fc["enabled"] is not True:
+        return None
+    unknown = set(fc) - {"enabled", "provider", "checks", "gate_paths"}
+    if unknown:
+        raise BrokerError(f"broker config: {name} factory_ci has unknown keys: {', '.join(sorted(unknown))}", "config")
+    if fc.get("provider", "github-actions") != "github-actions":
+        raise BrokerError(f"broker config: {name} factory_ci only trusts provider github-actions", "config")
+    if not out["require_checks"]:
+        raise BrokerError(f"broker config: {name} can't turn off require_checks with factory_ci", "config")
+    checks = fc.get("checks")
+    if not isinstance(checks, list) or not checks:
+        raise BrokerError(f"broker config: {name} factory_ci.checks must list at least one workflow job", "config")
+    clean, seen, ids = [], set(), {}
+    for c in checks:
+        if not isinstance(c, dict) or set(c) - {"workflow", "workflow_id", "job", "workflow_blob"}:
+            raise BrokerError(f"broker config: {name} factory_ci.checks entries take workflow, workflow_id, job "
+                              "and optionally workflow_blob", "config")
+        wf, wid, job, blob = c.get("workflow"), c.get("workflow_id"), c.get("job"), c.get("workflow_blob")
+        if not isinstance(wf, str) or not WORKFLOW.match(wf):
+            raise BrokerError(f"broker config: {name} factory_ci workflow {wf!r} must be a file in "
+                              ".github/workflows/", "config")
+        if not isinstance(wid, int) or isinstance(wid, bool) or wid <= 0:
+            raise BrokerError(f"broker config: {name} factory_ci {wf} needs its numeric workflow_id", "config")
+        if not isinstance(job, str) or not job.strip() or len(job) > 200 or any(ord(ch) < 32 for ch in job):
+            raise BrokerError(f"broker config: {name} factory_ci {wf} needs the exact job name", "config")
+        if blob is not None and not (isinstance(blob, str) and SHA.match(blob)):
+            raise BrokerError(f"broker config: {name} factory_ci workflow_blob must be a 40-character blob SHA",
+                              "config")
+        if ids.setdefault(wf, wid) != wid:
+            raise BrokerError(f"broker config: {name} factory_ci gives {wf} two workflow ids", "config")
+        if (wf, job) in seen:
+            raise BrokerError(f"broker config: {name} factory_ci lists {wf} job {job!r} twice", "config")
+        seen.add((wf, job))
+        clean.append({"workflow": wf, "workflow_id": wid, "job": job, "workflow_blob": blob})
+    blobs = {}
+    for c in clean:
+        if c["workflow_blob"] and blobs.setdefault(c["workflow"], c["workflow_blob"]) != c["workflow_blob"]:
+            raise BrokerError(f"broker config: {name} factory_ci pins {c['workflow']} to two blobs", "config")
+    gate = fc.get("gate_paths")
+    if not isinstance(gate, list) or not gate or not all(isinstance(x, str) and x for x in gate):
+        raise BrokerError(f"broker config: {name} factory_ci.gate_paths must list the CI and gate files "
+                          "(scripts, package manifests, test config) a PR can't change and still merge on its own",
+                          "config")
+    if not out["deny_paths"]:
+        raise BrokerError(f"broker config: {name} factory_ci needs deny_paths listing its production and deploy "
+                          "files", "config")
+    gate = sorted(set(gate) | {".github/*"} | {c["workflow"] for c in clean})
+    return {"provider": "github-actions", "app_id": ACTIONS_APP_ID, "checks": clean, "gate_paths": gate}
+
+
+def check_key_file(key):
+    """The key must be a regular file only its owner can read, owned by the broker's
+    user, and outside every git checkout (so no worktree or agent edit ever holds it)."""
+    try:
+        lst = os.lstat(key)
+    except OSError as e:
+        raise BrokerError(f"can't read the App key {key}: {e.strerror}", "config")
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        raise BrokerError(f"the App key {key} must be a regular file, not a link", "config")
+    if lst.st_mode & 0o077:
+        raise BrokerError(f"the App key {key} is readable by others (mode {oct(lst.st_mode & 0o777)}); "
+                          "chmod 600 it", "config")
+    if hasattr(os, "getuid") and lst.st_uid != os.getuid():
+        raise BrokerError(f"the App key {key} belongs to another user", "config")
+    check_parents(key, "App key")
+    repo = _inside_git_checkout(key.resolve().parent)
+    if repo:
+        raise BrokerError(f"the App key {key} is inside the git checkout {repo}; keep it outside every "
+                          "repo and worktree", "config")
+
+
+# ---- Signing -----------------------------------------------------------------
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def sign_rs256(key_path, data):
+    """RS256 with the `cryptography` package when it's there, else the openssl CLI.
+    FACTORY_GHAPP_SIGNER=openssl forces openssl (tests use both)."""
+    if os.environ.get("FACTORY_GHAPP_SIGNER") != "openssl":
+        try:
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import padding
+        except ImportError:
+            pass
+        else:
+            with open(key_path, "rb") as f:
+                key = serialization.load_pem_private_key(f.read(), password=None)
+            return key.sign(data, padding.PKCS1v15(), hashes.SHA256())
+    res = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key_path], input=data,
+                         capture_output=True)
+    if res.returncode != 0:
+        raise BrokerError("signing the App JWT failed (openssl): "
+                          + res.stderr.decode(errors="replace").strip()[-200:], "auth")
+    return res.stdout
+
+
+def app_jwt(app_id, key_path, now=None):
+    """A JWT GitHub accepts for the App: issued a minute ago for clock drift, valid
+    for 9 minutes (GitHub's limit is 10)."""
+    now = int(now or time.time())
+    head = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)},
+                             separators=(",", ":")).encode())
+    signing = f"{head}.{body}".encode()
+    return f"{head}.{body}.{b64url(sign_rs256(key_path, signing))}"
+
+
+# ---- GitHub ------------------------------------------------------------------
+
+
+def parse_time(text):
+    return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+class GitHub:
+    """GitHub's REST API, with the App's JWT or one minted token. Never logs either."""
+
+    def __init__(self, conf):
+        self.conf = conf
+        self.api = conf["api_url"]
+        self._slug = None
+
+    def call(self, method, path, auth, body=None, ok=(200, 201, 202, 204), timeout=20):
+        url = path if path.startswith("http") else f"{self.api}{path}"
+        if not url.startswith(self.api):
+            raise BrokerError("refusing to send a credential to another host", "refused")
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method, headers={
+            "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": API_VERSION,
+            "User-Agent": "software-factory-ghapp", "Authorization": f"Bearer {auth}",
+            **({"Content-Type": "application/json"} if data is not None else {})})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                status, raw = res.status, res.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        except (urllib.error.URLError, OSError) as e:
+            raise BrokerError(f"GitHub didn't answer {method} {path}: {getattr(e, 'reason', e)}", "network")
+        try:
+            payload = json.loads(raw) if raw else {}
+        except ValueError:
+            payload = {"message": raw.decode(errors="replace")[:300]}
+        if status == 401:
+            raise BrokerError(f"GitHub refused the App's credentials for {method} {path} (expired, revoked "
+                              f"or wrong key): {payload.get('message', '')}", "auth")
+        if status not in ok:
+            msg = payload.get("message", "") if isinstance(payload, dict) else ""
+            raise BrokerError(f"GitHub answered {status} to {method} {path}: {msg}", f"http-{status}")
+        return status, payload
+
+    def jwt(self):
+        return app_jwt(self.conf["app_id"], self.conf["private_key_path"])
+
+    def slug(self):
+        if self._slug is None:
+            _, app = self.call("GET", "/app", self.jwt())
+            if int(app.get("id") or 0) != self.conf["app_id"]:
+                raise BrokerError(f"the key signs for App {app.get('id')}, not App {self.conf['app_id']}", "auth")
+            self._slug = app.get("slug") or ""
+            if not self._slug:
+                raise BrokerError("GitHub didn't name the App's slug", "auth")
+        return self._slug
+
+    def bot(self):
+        return f"{self.slug()}[bot]"
+
+    def installation(self, rc):
+        """GitHub's own answer for where the App is installed on this repo must match
+        the broker config: same installation, same App, same account."""
+        owner = rc["name"].split("/")[0]
+        try:
+            _, inst = self.call("GET", f"/repos/{rc['name']}/installation", self.jwt())
+        except BrokerError as e:
+            if e.code == "http-404":
+                raise BrokerError(f"the App isn't installed on {rc['name']}", "installation")
+            raise
+        problems = []
+        if int(inst.get("id") or 0) != rc["installation_id"]:
+            problems.append(f"installation {inst.get('id')}, not {rc['installation_id']}")
+        if int(inst.get("app_id") or 0) != self.conf["app_id"]:
+            problems.append(f"App {inst.get('app_id')}, not {self.conf['app_id']}")
+        if str((inst.get("account") or {}).get("login", "")).lower() != owner.lower():
+            problems.append(f"account {(inst.get('account') or {}).get('login')}, not {owner}")
+        if inst.get("suspended_at"):
+            problems.append("the installation is suspended")
+        if problems:
+            raise BrokerError(f"wrong installation for {rc['name']}: " + "; ".join(problems), "installation")
+        return inst
+
+    def mint(self, rc, op):
+        """An installation token for this one repo and this operation's permissions."""
+        self.installation(rc)
+        want = permissions_for(rc, op)
+        repo = rc["name"].split("/")[1]
+        _, tok = self.call("POST", f"/app/installations/{rc['installation_id']}/access_tokens", self.jwt(),
+                           body={"repositories": [repo], "permissions": want})
+        token = tok.get("token") or ""
+        if not token:
+            raise BrokerError("GitHub returned no installation token", "auth")
+        try:
+            left = (parse_time(tok["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
+        except (KeyError, ValueError):
+            raise BrokerError("the installation token came back without a valid expiry", "auth")
+        if left < self.conf["min_token_seconds"]:
+            raise BrokerError(f"the installation token expires in {int(left)}s; refusing an expired or "
+                              "nearly expired token (check the broker machine's clock)", "auth")
+        names = [r.get("full_name", "").lower() for r in tok.get("repositories") or []]
+        if tok.get("repository_selection") != "selected" or names != [rc["name"].lower()]:
+            raise BrokerError(f"the token isn't scoped to {rc['name']} alone (got "
+                              f"{tok.get('repository_selection')}: {', '.join(names) or 'no repo list'})", "auth")
+        granted = tok.get("permissions") or {}
+        extra = [f"{k}:{v}" for k, v in granted.items()
+                 if k not in want or LEVEL.get(v, 9) > LEVEL.get(want[k], 0)]
+        if extra:
+            raise BrokerError("the token came back with more than asked: " + ", ".join(sorted(extra)), "auth")
+        return token
+
+    def pages(self, path, token, key=None, limit=10):
+        out = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, limit + 1):
+            _, data = self.call("GET", f"{path}{sep}per_page=100&page={page}", token)
+            rows = data.get(key, []) if key else data
+            out += rows
+            if len(rows) < 100:
+                break
+        return out
+
+
+# ---- Branch rules and checks -------------------------------------------------
+
+
+def permissions_for(rc, op):
+    """PERMS[op], plus Actions: read where the repo uses Factory-enforced CI and the
+    operation judges checks. Nothing else is ever added."""
+    want = dict(PERMS[op])
+    if rc.get("factory_ci") and op in CI_OPS:
+        want["actions"] = "read"
+    return want
+
+
+def protection(gh, rc, token):
+    """What GitHub enforces on the base branch: required checks (with the app each is
+    pinned to), whether checks must be up to date, and whether PRs are required.
+    Rulesets first (readable with metadata), then classic protection as GitHub shows
+    it without admin. No rules, or rules GitHub won't show, is unsupported."""
+    base = urllib.parse.quote(rc["base"], safe="")
+    required, strict, pr_rule, source, refused_by = {}, False, False, [], None
+    try:
+        _, rules = gh.call("GET", f"/repos/{rc['name']}/rules/branches/{base}", token)
+    except BrokerError as e:
+        if not e.code.startswith("http-4"):
+            raise
+        rules, refused_by = None, e.code  # GitHub won't show rules here (its plan, or no access)
+    for r in rules or []:
+        p = r.get("parameters") or {}
+        if r.get("type") == "pull_request":
+            pr_rule = True
+        elif r.get("type") == "required_status_checks":
+            strict = strict or bool(p.get("strict_required_status_checks_policy"))
+            for c in p.get("required_status_checks") or []:
+                if c.get("context"):
+                    required[c["context"]] = c.get("integration_id")
+    if rules:
+        source.append("rulesets")
+    try:
+        _, br = gh.call("GET", f"/repos/{rc['name']}/branches/{base}", token)
+    except BrokerError as e:
+        if not e.code.startswith("http-4"):
+            raise
+        br = {}
+    if br.get("protected"):
+        rsc = ((br.get("protection") or {}).get("required_status_checks") or {})
+        if (br.get("protection") or {}).get("enabled") or rsc:
+            source.append("branch protection")
+            strict = True  # classic strictness isn't visible without admin: assume up to date is required
+            for c in rsc.get("checks") or []:
+                if c.get("context"):
+                    required.setdefault(c["context"], c.get("app_id"))
+            for ctx in rsc.get("contexts") or []:
+                required.setdefault(ctx, None)
+    problems = []
+    if not source:
+        problems.append(f"{rc['name']}@{rc['base']} has no branch rules GitHub will show this App "
+                        "(unprotected, or rules this plan doesn't support)")
+    elif "rulesets" in source and not pr_rule and "branch protection" not in source:
+        problems.append(f"{rc['name']}@{rc['base']}'s rules don't require pull requests")
+    if rc["require_checks"] and not required:
+        problems.append(f"{rc['name']}@{rc['base']} has no required status checks")
+    return {"required": required, "strict": strict, "pr_rule": pr_rule, "source": source, "problems": problems,
+            "rules_refused": refused_by}
+
+
+def policy_for(rc, rules):
+    """protected: GitHub's own branch rules (the default, and always when GitHub
+    shows any). factory-ci: GitHub refused to show branch rules at all and this repo
+    opted in. unsupported: anything else (no rules, or rules available but unset)."""
+    if rules["source"]:
+        return "protected"
+    if rc.get("factory_ci") and rules.get("rules_refused") in {"http-403", "http-404"}:
+        return "factory-ci"
+    return "unsupported"
+
+
+def changed_files(gh, rc, token, pr):
+    """Every file the PR changes, or a BrokerError if GitHub's list is incomplete."""
+    number = int(pr["number"]) if pr.get("number") else None
+    files = [f.get("filename", "") for f in
+             gh.pages(f"/repos/{rc['name']}/pulls/{number}/files", token, limit=30)]
+    want = pr.get("changed_files")
+    if not isinstance(want, int) or want != len(files) or len(files) >= 3000:
+        raise BrokerError(f"GitHub listed {len(files)} changed file(s) for PR #{number} but reports "
+                          f"{want}; Factory can't see every file, so it won't merge it on its own")
+    return files
+
+
+def factory_ci_checks(gh, rc, token, pr, head):
+    """Factory-enforced CI for one PR head: every allow-listed GitHub Actions job,
+    from the pinned workflow (unchanged on the PR head, the same file as on the base
+    branch), in the newest pull_request run of this repository's own head, in its
+    latest attempt, completed and successful, as reported by GitHub Actions' own
+    check run. Returns (refused, failed, pending, checks)."""
+    fc, name = rc["factory_ci"], rc["name"]
+    refused, failed, pending, checks = [], [], [], []
+    repo_id = int(((pr.get("base") or {}).get("repo") or {}).get("id") or 0)
+    if not repo_id:
+        return ["GitHub didn't give the repository's id, so runs can't be matched to it"], [], [], []
+    flows = {}
+    for c in fc["checks"]:
+        w = flows.setdefault(c["workflow"], {"id": c["workflow_id"], "jobs": [], "blob": c["workflow_blob"]})
+        w["jobs"].append(c["job"])
+    for path, w in sorted(flows.items()):
+        _, wf = gh.call("GET", f"/repos/{name}/actions/workflows/{w['id']}", token)
+        if wf.get("path") != path or wf.get("state") != "active":
+            refused.append(f"workflow {w['id']} is {wf.get('path')!r} ({wf.get('state')}), not the active {path}")
+            continue
+        blobs = {}
+        for ref in (rc["base"], head):
+            try:
+                _, f = gh.call("GET", f"/repos/{name}/contents/{urllib.parse.quote(path)}"
+                                      f"?ref={urllib.parse.quote(ref, safe='')}", token)
+            except BrokerError as e:
+                if e.code != "http-404":
+                    raise
+                f = {}
+            if not isinstance(f, dict) or f.get("type") != "file" or not SHA.match(str(f.get("sha", ""))):
+                refused.append(f"{path} isn't a file on {ref if ref != head else 'the PR head ' + head[:7]}")
+                break
+            blobs[ref] = f["sha"]
+        if len(blobs) < 2:
+            continue
+        if blobs[rc["base"]] != blobs[head]:
+            refused.append(f"{path} on the PR head isn't the same file as on {rc['base']}, so its results can't be "
+                           "trusted")
+            continue
+        if w["blob"] and blobs[head] != w["blob"]:
+            refused.append(f"{path} on {rc['base']} has changed since the broker config pinned it "
+                           f"({blobs[head][:7]}, not {w['blob'][:7]}); review it and update workflow_blob")
+            continue
+        runs = gh.pages(f"/repos/{name}/actions/runs?head_sha={head}&event=pull_request", token,
+                        key="workflow_runs", limit=5)
+        mine = [r for r in runs if int(r.get("workflow_id") or 0) == w["id"]]
+        odd = [r for r in mine if r.get("head_sha") != head or r.get("event") != "pull_request"
+               or str(r.get("path") or "").split("@")[0] != path
+               or int((r.get("repository") or {}).get("id") or 0) != repo_id
+               or int((r.get("head_repository") or {}).get("id") or 0) != repo_id]
+        if odd:
+            refused.append(f"a run of {path} for this head didn't come from {name}'s own pull_request event "
+                           f"(run {odd[0].get('id')})")
+            continue
+        if not mine:
+            for job in w["jobs"]:
+                checks.append({"name": job, "state": "missing", "conclusion": None, "url": None, "workflow": path})
+                pending.append(f"{job} (not reported yet)")
+            continue
+        busy = [r for r in mine if r.get("status") != "completed"]
+        if busy:
+            for job in w["jobs"]:
+                checks.append({"name": job, "state": "pending", "conclusion": None,
+                               "url": busy[0].get("html_url"), "workflow": path})
+                pending.append(job)
+            continue
+        run = max(mine, key=lambda r: int(r.get("id") or 0))  # the newest run on this exact head decides
+        jobs = gh.pages(f"/repos/{name}/actions/runs/{int(run['id'])}/jobs?filter=latest", token, key="jobs", limit=5)
+        for job in w["jobs"]:
+            hits = [j for j in jobs if j.get("name") == job]
+            if len(hits) > 1:
+                refused.append(f"{job} appears {len(hits)} times in run {run['id']}, so its result is ambiguous")
+                continue
+            if not hits:
+                checks.append({"name": job, "state": "missing", "conclusion": None, "url": run.get("html_url"),
+                               "workflow": path})
+                failed.append(f"{job} (didn't run in the newest run of {path})")
+                continue
+            j = hits[0]
+            if (j.get("head_sha") != head or int(j.get("run_id") or 0) != int(run["id"])
+                    or int(j.get("run_attempt") or 0) != int(run.get("run_attempt") or -1)):
+                refused.append(f"{job}'s record doesn't match run {run['id']}'s latest attempt on {head[:7]}")
+                continue
+            if j.get("status") != "completed":
+                checks.append({"name": job, "state": "pending", "conclusion": None, "url": j.get("html_url"),
+                               "workflow": path})
+                pending.append(job)
+                continue
+            if j.get("conclusion") != "success":
+                checks.append({"name": job, "state": "failed", "conclusion": j.get("conclusion"),
+                               "url": j.get("html_url"), "workflow": path})
+                failed.append(f"{job} ({j.get('conclusion')})")
+                continue
+            url = str(j.get("check_run_url") or "")
+            prefix = f"{gh.api}/repos/{name}/check-runs/".lower()
+            cid = url[len(prefix):] if url.lower().startswith(prefix) else ""
+            if not cid.isdigit():
+                refused.append(f"{job}'s check run isn't on {name}")
+                continue
+            _, cr = gh.call("GET", f"/repos/{name}/check-runs/{cid}", token)
+            if (int((cr.get("app") or {}).get("id") or 0) != fc["app_id"] or cr.get("head_sha") != head
+                    or cr.get("name") != job or cr.get("status") != "completed" or cr.get("conclusion") != "success"
+                    or int((cr.get("check_suite") or {}).get("id") or 0) != int(run.get("check_suite_id") or -1)):
+                refused.append(f"{job}'s check run isn't GitHub Actions' own successful result for run "
+                               f"{run['id']} on {head[:7]}")
+                continue
+            checks.append({"name": job, "state": "passed", "conclusion": "success", "url": cr.get("html_url"),
+                           "workflow": path, "run": run["id"]})
+        if run.get("conclusion") != "success" and not refused:
+            failed.append(f"run {run['id']} of {path} ended {run.get('conclusion')}")
+    return refused, failed, pending, checks
+
+
+def evaluate(gh, rc, token, number, head):
+    """The merge verdict for one PR head: green, pending, behind, failed or refused."""
+    _, pr = gh.call("GET", f"/repos/{rc['name']}/pulls/{int(number)}", token)
+    refused, failed, pending, behind = [], [], [], []
+    v = {"pr": int(number), "head": pr.get("head", {}).get("sha"), "checks": [], "required": [],
+         "author": (pr.get("user") or {}).get("login"), "draft": bool(pr.get("draft"))}
+    if pr.get("merged"):
+        v.update(state="merged", reasons=[f"PR #{number} is already merged"],
+                 merge_commit=pr.get("merge_commit_sha"), merged_by=(pr.get("merged_by") or {}).get("login"))
+        return v
+    if pr.get("state") != "open":
+        refused.append(f"PR #{number} is {pr.get('state')}")
+    if str((pr.get("base", {}).get("repo") or {}).get("full_name", "")).lower() != rc["name"].lower():
+        refused.append("the PR isn't on this repository")
+    if str((pr.get("head", {}).get("repo") or {}).get("full_name", "")).lower() != rc["name"].lower():
+        refused.append("the PR's head is on a fork")
+    if pr.get("base", {}).get("ref") != rc["base"]:
+        refused.append(f"the PR targets {pr.get('base', {}).get('ref')}, not {rc['base']}")
+    if not str(pr.get("head", {}).get("ref", "")).startswith(rc["branch_prefix"]):
+        refused.append(f"the PR's branch isn't a {rc['branch_prefix']} branch")
+    if v["author"] != gh.bot():
+        refused.append(f"the PR was opened by @{v['author']}, not the Factory App (@{gh.bot()})")
+    if v["head"] != head:
+        refused.append(f"the PR's head is {str(v['head'])[:7]}, not the approved {head[:7]}")
+    if v["draft"]:
+        refused.append("the PR is a draft")
+    rules = protection(gh, rc, token)
+    policy = policy_for(rc, rules)
+    fc = rc.get("factory_ci") if policy == "factory-ci" else None
+    if fc:
+        required = [c["job"] for c in fc["checks"]]
+    else:
+        refused += rules["problems"]
+        required = sorted(rules["required"])
+        if rc.get("factory_ci") and not rules["source"] and not rules.get("rules_refused"):
+            refused.append(f"GitHub shows branch rules as available on {rc['name']} but none are set; set its "
+                           "required checks there instead of using Factory-enforced CI")
+    v.update(required=required, strict=bool(fc) or rules["strict"], rules=rules["source"], policy=policy)
+    if (rc["deny_paths"] or fc) and not refused:
+        pr.setdefault("number", int(number))
+        try:
+            files = changed_files(gh, rc, token, pr)
+        except BrokerError as e:
+            refused.append(str(e))
+            files = []
+        hits = sorted({f for f in files if any(fnmatch.fnmatch(f, p) for p in rc["deny_paths"])})
+        if hits:
+            refused.append("it changes production or deploy paths the App never merges: " + ", ".join(hits[:8]))
+        gate = sorted({f for f in files if fc and any(fnmatch.fnmatch(f, p) for p in fc["gate_paths"])})
+        if gate:
+            refused.append("it changes CI or gate files, which never merge on their own: " + ", ".join(gate[:8]))
+    if fc and not refused:
+        r2, failed, pending, v["checks"] = factory_ci_checks(gh, rc, token, pr, head)
+        refused += r2
+        if not refused:
+            base = urllib.parse.quote(rc["base"], safe="")
+            _, cmp = gh.call("GET", f"/repos/{rc['name']}/compare/{base}...{head}", token)
+            if int(cmp.get("behind_by") or 0) > 0:
+                behind.append(f"the PR is {cmp['behind_by']} commit(s) behind {rc['base']}")
+            ms = pr.get("mergeable_state")
+            if pr.get("mergeable") is False or ms == "dirty":
+                refused.append(f"the PR conflicts with {rc['base']}")
+            elif ms == "behind" and not behind:
+                behind.append(f"GitHub says the PR is behind {rc['base']}")
+            elif ms in {None, "unknown"} or pr.get("mergeable") is None:
+                pending.append("GitHub is still working out whether it can merge")
+            elif ms == "blocked":
+                refused.append("GitHub reports the PR as blocked, which Factory-enforced CI doesn't expect "
+                               "(did branch rules appear? check the broker config)")
+            elif ms not in {"clean", "unstable", "has_hooks", "behind"}:
+                refused.append(f"GitHub reports the PR as {ms}")
+    elif not refused:
+        runs = gh.pages(f"/repos/{rc['name']}/commits/{head}/check-runs", token, key="check_runs", limit=5)
+        _, combined = gh.call("GET", f"/repos/{rc['name']}/commits/{head}/status?per_page=100", token)
+        statuses = combined.get("statuses") or []
+        for name, app_id in sorted(rules["required"].items()):
+            mine = [r for r in runs if r.get("name") == name and r.get("head_sha", head) == head
+                    and (app_id is None or int((r.get("app") or {}).get("id") or 0) == int(app_id))]
+            # Two workflows can report the same check name on one head (a skipped
+            # trusted one and a passing one, say). Which one passed is then
+            # unknown, so refuse instead of letting the newest decide. Re-runs of
+            # one workflow stay in one check suite, and the newest of those counts.
+            suites = {int((r.get("check_suite") or {}).get("id") or 0) or -int(r.get("id") or 0) for r in mine}
+            if len(suites) > 1:
+                v["checks"].append({"name": name, "state": "failed", "conclusion": "ambiguous", "url": None})
+                refused.append(f"{len(suites)} different workflows report the required check {name} on this "
+                               "head, so which one passed is unknown; give each check a unique name")
+                continue
+            run = max(mine, key=lambda r: int(r.get("id") or 0)) if mine else None
+            if run is None and app_id is None:
+                st = [s for s in statuses if s.get("context") == name]
+                if st:
+                    s = st[0]  # the combined status lists the newest per context
+                    state = {"success": "passed", "pending": "pending"}.get(s.get("state"), "failed")
+                    v["checks"].append({"name": name, "state": state, "conclusion": s.get("state"),
+                                        "url": s.get("target_url")})
+                    (failed if state == "failed" else pending if state == "pending" else []).append(name)
+                    continue
+            if run is None:
+                v["checks"].append({"name": name, "state": "missing", "conclusion": None, "url": None,
+                                    "app_id": app_id})
+                pending.append(f"{name} (not reported yet)")
+            elif run.get("status") != "completed":
+                v["checks"].append({"name": name, "state": "pending", "conclusion": None, "url": run.get("html_url")})
+                pending.append(name)
+            elif run.get("conclusion") == "success":
+                v["checks"].append({"name": name, "state": "passed", "conclusion": "success", "url": run.get("html_url")})
+            else:
+                v["checks"].append({"name": name, "state": "failed", "conclusion": run.get("conclusion"),
+                                    "url": run.get("html_url")})
+                failed.append(f"{name} ({run.get('conclusion')})")
+        if rules["strict"]:
+            base = urllib.parse.quote(rc["base"], safe="")
+            _, cmp = gh.call("GET", f"/repos/{rc['name']}/compare/{base}...{head}", token)
+            if int(cmp.get("behind_by") or 0) > 0:
+                behind.append(f"the PR is {cmp['behind_by']} commit(s) behind {rc['base']}")
+        ms = pr.get("mergeable_state")
+        if pr.get("mergeable") is False or ms == "dirty":
+            refused.append(f"the PR conflicts with {rc['base']}")
+        elif ms == "behind" and not behind:
+            behind.append(f"GitHub says the PR is behind {rc['base']}")
+        elif ms in {None, "unknown"} or pr.get("mergeable") is None:
+            pending.append("GitHub is still working out whether it can merge")
+        elif ms == "unstable":
+            failed.append("a non-required check on the PR isn't passing")
+        elif ms == "blocked" and not (failed or pending or behind):
+            refused.append("GitHub's branch rules block the merge (a review or another rule isn't met)")
+        elif ms not in {"clean", "has_hooks", "blocked", "behind"}:
+            refused.append(f"GitHub reports the PR as {ms}")
+    for state, reasons in (("refused", refused), ("failed", failed), ("behind", behind), ("pending", pending)):
+        if reasons:
+            v.update(state=state, reasons=reasons)
+            return v
+    v.update(state="green", reasons=[])
+    return v
+
+
+# ---- Operations ----------------------------------------------------------------
+
+
+def repo_conf(conf, req):
+    name = str(req.get("repo") or "")
+    rc = conf["repos"].get(name.lower())
+    if not REPO.match(name) or rc is None:
+        raise BrokerError(f"{name or 'that repository'} isn't in the broker's repos; the App acts only "
+                          "where the broker's own config says")
+    return rc
+
+
+def need_sha(req, key="head"):
+    sha = str(req.get(key) or "").lower()
+    if not SHA.match(sha):
+        raise BrokerError(f"{key} must be a full 40-character commit SHA")
+    return sha
+
+
+def need_pr(req):
+    try:
+        n = int(req.get("pr"))
+    except (TypeError, ValueError):
+        raise BrokerError("pr must be a PR number")
+    if n <= 0:
+        raise BrokerError("pr must be a PR number")
+    return n
+
+
+def factory_pr(gh, rc, token, number):
+    _, pr = gh.call("GET", f"/repos/{rc['name']}/pulls/{number}", token)
+    problems = []
+    if (pr.get("user") or {}).get("login") != gh.bot():
+        problems.append(f"opened by @{(pr.get('user') or {}).get('login')}, not the Factory App")
+    if str((pr.get("head", {}).get("repo") or {}).get("full_name", "")).lower() != rc["name"].lower():
+        problems.append("its head is on a fork")
+    if pr.get("base", {}).get("ref") != rc["base"]:
+        problems.append(f"it targets {pr.get('base', {}).get('ref')}, not {rc['base']}")
+    if not str(pr.get("head", {}).get("ref", "")).startswith(rc["branch_prefix"]):
+        problems.append(f"its branch isn't a {rc['branch_prefix']} branch")
+    if problems:
+        raise BrokerError(f"PR #{number} isn't a Factory PR: " + "; ".join(problems))
+    return pr
+
+
+def op_status(gh, conf, req):
+    rc = repo_conf(conf, req)
+    inst = gh.installation(rc)
+    token = gh.mint(rc, "status")
+    rules = protection(gh, rc, token)
+    policy = policy_for(rc, rules)
+    fc = rc.get("factory_ci")
+    problems = [] if policy == "factory-ci" else list(rules["problems"])
+    if fc and policy == "unsupported" and not rules.get("rules_refused"):
+        problems.append("GitHub shows branch rules as available but unset; set them instead of Factory-enforced CI")
+    out = {"repo": rc["name"], "installation_id": inst["id"], "app": gh.bot(), "base": rc["base"],
+           "branch_prefix": rc["branch_prefix"], "auto_merge": rc["auto_merge"], "policy": policy,
+           "rules": rules["source"], "required_checks": sorted(rules["required"]),
+           "strict": rules["strict"] or policy == "factory-ci", "problems": problems,
+           "merge_ready": not problems and policy != "unsupported" and rc["auto_merge"],
+           "group_publish": bool(rc.get("group_publish")), "push": bool(rc.get("push"))}
+    if fc:
+        out["factory_ci"] = {"checks": [f"{c['workflow']} :: {c['job']}" for c in fc["checks"]],
+                             "gate_paths": fc["gate_paths"], "deny_paths": rc["deny_paths"],
+                             "applies": policy == "factory-ci"}
+    return out
+
+
+MAX_PR_BODY = 20000
+
+
+def op_open_pr(gh, conf, req, *, group=False):
+    rc = repo_conf(conf, req)
+    head, base = str(req.get("head") or ""), str(req.get("base") or "")
+    if base != rc["base"]:
+        raise BrokerError(f"Factory PRs on {rc['name']} target {rc['base']}, not {base or '(none)'}")
+    if not BRANCH.match(head) or ".." in head or not head.startswith(rc["branch_prefix"]):
+        raise BrokerError(f"the App opens PRs only from {rc['branch_prefix']} branches, not {head!r}")
+    if head.startswith(f"{rc['branch_prefix']}groups/") and not group:
+        raise BrokerError("Only publish_group may open a group PR", "refused")
+    title = str(req.get("title") or "").strip()[:250] or head
+    body = str(req.get("body") or "")[:MAX_PR_BODY]
+    token = gh.mint(rc, "open_pr")
+    owner = rc["name"].split("/")[0]
+    q = urllib.parse.quote(f"{owner}:{head}", safe="")
+    _, prs = gh.call("GET", f"/repos/{rc['name']}/pulls?state=open&head={q}&per_page=10", token)
+    if prs:
+        if len(prs) > 1:
+            raise BrokerError(f"{len(prs)} open PRs come from {head}; expected one")
+        pr = prs[0]
+    else:
+        _, pr = gh.call("POST", f"/repos/{rc['name']}/pulls", token,
+                        body={"title": title, "body": body, "head": head, "base": rc["base"], "draft": True})
+    if (pr.get("base") or {}).get("ref") != base:
+        raise BrokerError("existing PR targets a different branch", "refused")
+    author = (pr.get("user") or {}).get("login")
+    return {"base": base, "number": pr.get("number"), "url": pr.get("html_url"), "author": author,
+            "factory_owned": author == gh.bot(), "head": (pr.get("head") or {}).get("sha"),
+            "created": not prs}
+
+
+def op_ready(gh, conf, req):
+    rc = repo_conf(conf, req)
+    number = need_pr(req)
+    token = gh.mint(rc, "ready")
+    pr = factory_pr(gh, rc, token, number)
+    if not pr.get("draft"):
+        return {"ready": True, "changed": False}
+    query = ("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+             "{ pullRequest { isDraft } } }")
+    _, out = gh.call("POST", "/graphql", token, body={"query": query, "variables": {"id": pr.get("node_id")}})
+    if out.get("errors"):
+        raise BrokerError("GitHub refused to mark the PR ready: " + "; ".join(
+            str(e.get("message")) for e in out["errors"]))
+    return {"ready": True, "changed": True}
+
+
+def op_member_approval(gh, conf, req):
+    """Verify a founder-authored, exact-context issue comment using Issues-read access."""
+    rc = repo_conf(conf, req)
+    founder = rc.get("member_approval_founder")
+    if not founder:
+        raise BrokerError("no member_approval_founder configured", "refused")
+    issue, receipt = req.get("issue"), req.get("receipt")
+    if any(type(n) is not int or n <= 0 for n in (issue, receipt)):
+        raise BrokerError("an exact issue and comment id are required")
+    context = req.get("context")
+    if not isinstance(context, dict) or context.get("issue") != issue or context.get("target") != rc["base"]:
+        raise BrokerError("approval issue or target mismatch")
+    fields = {"issue", "job", "group", "head", "base", "target", "group_before",
+              "round", "stage_at", "decision_sha256"}
+    if (set(context) != fields or not GROUP_ID.fullmatch(str(context["group"]))
+            or not GROUP_ID.fullmatch(str(context["job"]))
+            or type(context["round"]) is not int or context["round"] <= 0
+            or type(context["stage_at"]) not in {int, float}
+            or not re.fullmatch(r"[a-f0-9]{64}", str(context["decision_sha256"]))):
+        raise BrokerError("approval requires the complete exact integration context")
+    need_sha(context, "head")
+    need_sha(context, "base")
+    if context["group_before"] is not None:
+        need_sha(context, "group_before")
+    token = gh.mint(rc, "member_approval")
+    _, comment = gh.call("GET", f"/repos/{rc['name']}/issues/comments/{receipt}", token)
+    user = comment.get("user") or {}
+    expected = "Factory approve guarded member " + json.dumps(context, sort_keys=True, separators=(",", ":"))
+    raw_url = str(comment.get("issue_url") or "")
+    try:
+        issue_url = urllib.parse.urlsplit(raw_url)
+    except ValueError:
+        raise BrokerError("invalid approval issue URL", "refused")
+    api = urllib.parse.urlsplit(conf["api_url"])
+    path = issue_url.path.split("/")
+    scope = (issue_url.scheme == api.scheme and issue_url.netloc == api.netloc
+             and not any(c.isspace() for c in raw_url) and "?" not in raw_url and "#" not in raw_url
+             and len(path) == 6 and path[:2] == ["", "repos"]
+             and "/".join(path[2:4]).lower() == rc["name"].lower()
+             and path[4:] == ["issues", str(issue)])
+    if (comment.get("id") != receipt
+            or not scope
+            or user.get("login", "").lower() != founder["login"].lower()
+            or user.get("id") != founder["id"] or user.get("type") != "User"
+            or user.get("login") == gh.bot() or comment.get("performed_via_github_app")
+            or comment.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}
+            or comment.get("body") != expected
+            or comment.get("created_at") != comment.get("updated_at")):
+        raise BrokerError("comment is not the exact unedited founder approval", "refused")
+    try:
+        created = datetime.fromisoformat(comment["created_at"].replace("Z", "+00:00")).timestamp()
+        if not float(context["stage_at"]) < created <= datetime.now(timezone.utc).timestamp():
+            raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        raise BrokerError("approval must be newer than the current escalation", "refused")
+    return {"receipt": receipt, "by": founder["login"], "created_at": comment["created_at"]}
+
+
+def op_comment(gh, conf, req):
+    rc = repo_conf(conf, req)
+    number, body = need_pr(req), str(req.get("body") or "")
+    if not body.strip() or len(body) > 60000:
+        raise BrokerError("a comment needs a body of at most 60000 characters")
+    token = gh.mint(rc, "comment")
+    _, out = gh.call("POST", f"/repos/{rc['name']}/issues/{number}/comments", token, body={"body": body})
+    return {"url": out.get("html_url")}
+
+
+def op_label(gh, conf, req):
+    rc = repo_conf(conf, req)
+    number = need_pr(req)
+    add, remove = list(req.get("add") or []), list(req.get("remove") or [])
+    bad = [n for n in add + remove if not LABEL.fullmatch(str(n))]
+    if bad or not (add or remove):
+        raise BrokerError(f"the App sets and clears only factory labels, not {bad}", "refused")
+    token = gh.mint(rc, "label")
+    base = f"/repos/{rc['name']}/issues/{number}/labels"
+    if add:
+        gh.call("POST", base, token, body={"labels": add})
+    for name in remove:
+        gh.call("DELETE", f"{base}/{urllib.parse.quote(name, safe='')}", token, ok=(200, 404))
+    return {"added": add, "removed": remove}
+
+
+def op_close_pr(gh, conf, req):
+    """Close a Factory PR and delete its job branch. Only the App's own PRs."""
+    rc = repo_conf(conf, req)
+    number = need_pr(req)
+    token = gh.mint(rc, "close_pr")
+    pr = factory_pr(gh, rc, token, number)
+    gh.call("PATCH", f"/repos/{rc['name']}/pulls/{number}", token, body={"state": "closed"})
+    ref = urllib.parse.quote(pr["head"]["ref"], safe="/")
+    gh.call("DELETE", f"/repos/{rc['name']}/git/refs/heads/{ref}", token, ok=(204, 404, 422))
+    return {"closed": True}
+
+
+def op_check(gh, conf, req):
+    rc = repo_conf(conf, req)
+    number, head = need_pr(req), need_sha(req)
+    token = gh.mint(rc, "check")
+    v = evaluate(gh, rc, token, number, head)
+    if v["state"] == "green" and not rc["auto_merge"]:
+        v.update(state="refused", reasons=[f"automatic merges are off for {rc['name']} in the broker config"])
+    return {"verdict": v}
+
+
+def op_update_branch(gh, conf, req):
+    rc = repo_conf(conf, req)
+    number, head = need_pr(req), need_sha(req)
+    token = gh.mint(rc, "update_branch")
+    v = evaluate(gh, rc, token, number, head)
+    if v["state"] != "behind":
+        return {"updated": False, "verdict": v}
+    gh.call("PUT", f"/repos/{rc['name']}/pulls/{number}/update-branch", token,
+            body={"expected_head_sha": head})
+    return {"updated": True, "verdict": v}
+
+
+def op_merge(gh, conf, req):
+    rc = repo_conf(conf, req)
+    number, head = need_pr(req), need_sha(req)
+    method = str(req.get("method") or rc["merge_methods"][0])
+    if method not in rc["merge_methods"]:
+        raise BrokerError(f"merge method {method} isn't allowed for {rc['name']}")
+    if not rc["auto_merge"]:
+        raise BrokerError(f"automatic merges are off for {rc['name']} in the broker config")
+    token = gh.mint(rc, "merge")
+    v = evaluate(gh, rc, token, number, head)
+    if v["state"] != "green":
+        return {"merged": False, "verdict": v}
+    try:
+        _, out = gh.call("PUT", f"/repos/{rc['name']}/pulls/{number}/merge", token,
+                         body={"sha": head, "merge_method": method}, ok=(200,))
+    except BrokerError as e:
+        if e.code in {"auth", "network"}:
+            raise
+        # Someone else may have merged or pushed in the meantime: say what GitHub shows now.
+        try:
+            _, now_pr = gh.call("GET", f"/repos/{rc['name']}/pulls/{number}", token)
+        except BrokerError:
+            now_pr = {}
+        if now_pr.get("merged"):
+            v.update(state="merged", reasons=[f"PR #{number} was merged by someone else first"],
+                     merge_commit=now_pr.get("merge_commit_sha"),
+                     merged_by=(now_pr.get("merged_by") or {}).get("login"))
+        elif (now_pr.get("head") or {}).get("sha") not in (None, head):
+            v.update(state="refused", reasons=[f"the PR's head moved to {now_pr['head']['sha'][:7]} during the "
+                                               f"merge; nothing was merged ({e})"])
+        else:
+            v.update(state="refused", reasons=[f"GitHub refused the merge: {e}"])
+        return {"merged": False, "verdict": v}
+    if out.get("merged") is not True or not SHA.match(str(out.get("sha") or "")):
+        v.update(state="refused", reasons=["GitHub answered the merge without confirming it"])
+        return {"merged": False, "verdict": v}
+    return {"merged": True, "sha": out.get("sha"), "verdict": v}
+
+
+GROUP_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+MAX_GROUP_COMMITS = 500
+MAX_PUSH_COMMITS = 500
+
+
+def _git(gp, *args, env_extra=None, timeout=120):
+    """git against the clone or mirror the broker's config names, with no user or system config,
+    no hooks, and that folder trusted by name for this one call. A credential, if any, rides in
+    the environment."""
+    n = 0
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/true"}
+    pairs = [("core.hooksPath", "/dev/null"), ("protocol.ext.allow", "never"), ("safe.directory", gp["git_dir"])] + list((env_extra or {}).items())
+    for i, (k, v) in enumerate(pairs):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
+        n += 1
+    env["GIT_CONFIG_COUNT"] = str(n)
+    return subprocess.run(["git", "--git-dir", gp["git_dir"], *args], capture_output=True, text=True,
+                          env=env, timeout=timeout)
+
+
+def op_group_pr(gh, conf, req):
+    """Read and verify the live PR identity and destination for an exact group head."""
+    rc = repo_conf(conf, req)
+    group = str(req.get("group") or "")
+    if not GROUP_ID.fullmatch(group) or req.get("base") != rc["base"]:
+        raise BrokerError("group PR target or identity mismatch", "refused")
+    token = gh.mint(rc, "group_pr")
+    number = need_pr(req)
+    pr = factory_pr(gh, rc, token, number)
+    if ((pr.get("base", {}).get("repo") or {}).get("full_name", "").lower() != rc["name"].lower()
+            or pr.get("head", {}).get("ref") != f"{rc['branch_prefix']}groups/{group}"
+            or pr.get("head", {}).get("sha") != need_sha(req, "head")
+            or pr.get("number") != number):
+        raise BrokerError("group PR repository, branch or head differs", "refused")
+    return {"merged": pr.get("merged") is True, "commit": pr.get("merge_commit_sha"),
+            "state": pr.get("state"), "base": rc["base"]}
+
+
+def op_group_base(gh, conf, req):
+    rc = repo_conf(conf, req)
+    if req.get("base") != rc["base"]:
+        raise BrokerError("Group base target mismatch", "refused")
+    token = gh.mint(rc, "group_base")
+    if req.get("base_commit") is not None:  # explicit owner migration of an original pin
+        pinned = need_sha(req, "base_commit")
+    else:
+        _, ref = gh.call("GET", f"/repos/{rc['name']}/git/ref/heads/{urllib.parse.quote(rc['base'], safe='/')}", token)
+        pinned = need_sha({"base_commit": (ref.get("object") or {}).get("sha")}, "base_commit")
+    _, result = gh.call("GET", f"/repos/{rc['name']}/compare/{urllib.parse.quote(rc['base'], safe='')}...{pinned}", token)
+    if result.get("status") not in {"behind", "identical"}:
+        raise BrokerError("Pinned base is outside the configured target", "refused")
+    return {"base_commit": pinned}
+
+
+def protected_group_source(conf, gp):
+    path = Path(gp["git_dir"])
+    owner = path.lstat().st_uid
+    if owner not in conf["allowed_uids"] or owner in conf["worker_uids"] or path.resolve() != path:
+        raise BrokerError("Unsafe group delivery owner or path", "refused")
+    for item in [path, *path.parents]:
+        st = item.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, owner)
+                or st.st_mode & 0o022 and not (st.st_uid == 0 and st.st_mode & stat.S_ISVTX)):
+            raise BrokerError("Unsafe group delivery parent", "refused")
+    for uid in conf["worker_uids"]:
+        user = pwd.getpwuid(uid)
+        groups = os.getgrouplist(user.pw_name, user.pw_gid)
+        st = path.lstat()
+        if st.st_mode & 0o001 or st.st_gid in groups and st.st_mode & 0o010:
+            raise BrokerError("Worker can traverse group delivery source", "refused")
+    for item in [path, *path.rglob("*")]:
+        st = item.lstat()
+        if (st.st_uid != owner or st.st_mode & 0o022 or
+                not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
+                or item.name in {"alternates", "http-alternates", "grafts", "shallow", "commondir", "replace"}
+                or item.suffix == ".promisor"
+                or "system.posix_acl_access" in os.listxattr(item, follow_symlinks=False)
+                or "system.posix_acl_default" in os.listxattr(item, follow_symlinks=False)):
+            raise BrokerError("Unsafe group delivery entry", "refused")
+    if (path / "config").read_text() != "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n":
+        raise BrokerError("Unexpected group delivery Git configuration", "refused")
+
+
+def op_publish_group(gh, conf, req):
+    """Put a delivery group's branch on GitHub and open its one pull request.
+
+    Only this ref is ever written: <branch_prefix>groups/<id>, never forced, never a base
+    branch. The head must be a descendant of the base commit the group was pinned to, and that
+    commit must already be on the repo's base branch. The repo is opted in by the broker's own
+    config (group_publish.git_dir); the request names no path and no URL. The token never leaves
+    this process: git gets it as an environment header, not on a command line."""
+    rc = repo_conf(conf, req)
+    if req.get("base") != rc["base"]:
+        raise BrokerError("group publication target does not match broker base", "refused")
+    gp = rc.get("group_publish")
+    if not gp:
+        raise BrokerError(f"publishing group branches isn't enabled for {rc['name']} in the broker's config "
+                          "(group_publish); the App pushes nothing there", "refused")
+    protected_group_source(conf, gp)
+    group = str(req.get("group") or "")
+    if len(group) > 96 or not GROUP_ID.match(group):
+        raise BrokerError("group must be a group id (lowercase letters, digits and dashes)")
+    head, pinned = need_sha(req, "head"), need_sha(req, "base_commit")
+    branch = f"{rc['branch_prefix']}groups/{group}"
+    if not BRANCH.match(branch) or ".." in branch or branch == rc["base"]:
+        raise BrokerError(f"{branch!r} isn't a branch name the App will write")
+    def exact_group_ref():
+        ref = _git(gp, "show-ref", "--verify", "--hash", f"refs/heads/{branch}")
+        snapshot = _git(gp, "show-ref", "--verify", "--hash", f"refs/factory/publications/{group}/{head}")
+        if snapshot.returncode or snapshot.stdout.strip() != head or ref.returncode or ref.stdout.strip() != head:
+            raise BrokerError("local group ref differs from the approved head", "refused")
+
+    exact_group_ref()
+    if head == pinned:
+        raise BrokerError("the group has no commits of its own over its base")
+    obj = _git(gp, "cat-file", "-t", head)
+    if obj.returncode or obj.stdout.strip() != "commit":
+        raise BrokerError("that head isn't a commit in the coordinator's clone")
+    if _git(gp, "merge-base", "--is-ancestor", pinned, head).returncode:
+        raise BrokerError("the head doesn't descend from the commit the group was pinned to")
+    count = _git(gp, "rev-list", "--count", f"{pinned}..{head}")
+    if count.returncode or int(count.stdout.strip() or 0) > MAX_GROUP_COMMITS:
+        raise BrokerError(f"the group is more than {MAX_GROUP_COMMITS} commits over its base; split it")
+    token = gh.mint(rc, "publish_group")
+    # Base...pinned: GitHub calls the pinned commit "behind" the base branch when the base already
+    # contains it, and "identical" when it is the base's tip.
+    _, cmp_ = gh.call("GET", f"/repos/{rc['name']}/compare/{urllib.parse.quote(rc['base'], safe='')}...{pinned}",
+                      token)
+    if cmp_.get("status") not in {"behind", "identical"}:
+        raise BrokerError(f"the group's pinned base {pinned[:7]} isn't on {rc['base']} any more; rebase the group")
+    owner = rc["name"].split("/")[0]
+    q = urllib.parse.quote(f"{owner}:{branch}", safe="")
+    _, prs = gh.call("GET", f"/repos/{rc['name']}/pulls?state=all&head={q}&per_page=10", token)
+    if len(prs) > 1 or any((pr.get("base") or {}).get("ref") != rc["base"]
+                            or (pr.get("user") or {}).get("login") != gh.bot()
+                            or ((pr.get("base") or {}).get("repo") or {}).get("full_name", "").lower() != rc["name"].lower()
+                            or ((pr.get("head") or {}).get("repo") or {}).get("full_name", "").lower() != rc["name"].lower()
+                            for pr in prs):
+        raise BrokerError("existing group PR has a different target or owner", "refused")
+    if prs and prs[0].get("state") != "open":
+        # A lost reply may be followed by a merge before the coordinator can retry.
+        # Reconcile only the same verified PR at the accepted immutable head.
+        pr = prs[0]
+        verified = op_group_pr(gh, conf, {"repo": rc["name"], "group": group, "pr": pr["number"],
+                                           "head": head, "base": rc["base"]})
+        if not verified["merged"]:
+            raise BrokerError("Existing group PR is closed without merging", "refused")
+        return {"number": pr["number"], "url": pr["html_url"], "factory_owned": True,
+                "head": head, "base": rc["base"], "branch": branch, "created": False, "pushed": False}
+    code, ref = gh.call("GET", f"/repos/{rc['name']}/git/ref/heads/{branch}", token, ok=(200, 404))
+    on_remote = (ref.get("object") or {}).get("sha") if code == 200 else None
+    exact_group_ref()
+    if _git(gp, "fsck", "--strict", "--full", head).returncode:
+        raise BrokerError("Protected group history failed object verification", "refused")
+    exact_group_ref()
+    pushed = False
+    if on_remote != head:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        url = gp["git_url"].replace("{repo}", rc["name"])
+        res = _git(gp, "push", url, f"{head}:refs/heads/{branch}",
+                   env_extra={"http.extraheader": f"Authorization: Basic {basic}"})
+        if res.returncode:
+            raise BrokerError("git push of the group branch was refused: " + redact((res.stderr or res.stdout).strip())[:400])
+        pushed = True
+    out = op_open_pr(gh, conf, {"repo": rc["name"], "head": branch, "base": rc["base"],
+                                "title": req.get("title"), "body": req.get("body")}, group=True)
+    if out.get("head") != head:
+        raise BrokerError(f"PR #{out.get('number')} is at {str(out.get('head'))[:7]}, not {head[:7]}; "
+                          "it isn't the group's PR for this head")
+    op_group_pr(gh, conf, {"repo": rc["name"], "group": group, "pr": out["number"],
+                           "head": head, "base": rc["base"]})
+    body = str(req.get("body") or "")[:MAX_PR_BODY]
+    if body and not out["created"] and out["factory_owned"]:
+        # Published again with more members: the text says which issues this PR closes.
+        path = f"/repos/{rc['name']}/pulls/{out['number']}"
+        _, pr = gh.call("GET", path, token)
+        if (pr.get("body") or "").replace("\r\n", "\n") != body:
+            gh.call("PATCH", path, token, body={"body": body})
+    return {**out, "branch": branch, "pushed": pushed}
+
+
+def op_push(gh, conf, req):
+    """Put one Factory job branch on GitHub as the App.
+
+    The request names a branch and an exact commit. The commit is read from the repo's publish
+    mirror (push.git_dir in the broker's own config); the request names no path and no URL. Only
+    <branch_prefix>... is ever written: never the base branch, never forced, and only a descendant
+    of what the branch already holds. The token carries contents:write alone, so GitHub itself
+    refuses a push that touches a workflow file. The token reaches git as an environment header,
+    never on a command line."""
+    rc = repo_conf(conf, req)
+    pc = rc.get("push")
+    if not pc:
+        raise BrokerError(f"pushing branches isn't enabled for {rc['name']} in the broker's config "
+                          "(push); the App pushes nothing there", "refused")
+    branch, head = str(req.get("branch") or ""), need_sha(req, "head")
+    if not BRANCH.match(branch) or ".." in branch or branch.endswith("/") or branch.endswith(".lock") \
+            or not branch.startswith(rc["branch_prefix"]) or branch == rc["base"]:
+        raise BrokerError(f"the App pushes only {rc['branch_prefix']} branches, not {branch!r}")
+    if branch.startswith(f"{rc['branch_prefix']}groups/"):
+        raise BrokerError(f"{branch} is a delivery group's branch; only publish_group writes it", "refused")
+    if _git(pc, "cat-file", "-e", f"{head}^{{commit}}").returncode:
+        raise BrokerError("that head isn't a commit in the publish mirror")
+    token = gh.mint(rc, "push")
+    code, ref = gh.call("GET", f"/repos/{rc['name']}/git/ref/heads/{urllib.parse.quote(branch, safe='/')}",
+                        token, ok=(200, 404))
+    on_remote = (ref.get("object") or {}).get("sha") if code == 200 else None
+    if on_remote == head:
+        return {"branch": branch, "head": head, "pushed": False}
+    if on_remote:
+        if _git(pc, "cat-file", "-e", f"{on_remote}^{{commit}}").returncode or \
+                _git(pc, "merge-base", "--is-ancestor", on_remote, head).returncode:
+            raise BrokerError(f"{branch} on GitHub is at {on_remote[:7]}, which {head[:7]} doesn't descend "
+                              "from; the App never rewrites a branch", "refused")
+    if on_remote:
+        count = _git(pc, "rev-list", "--count", head, "--not", on_remote)
+        if count.returncode or int(count.stdout.strip() or 0) > MAX_PUSH_COMMITS:
+            raise BrokerError(f"that is more than {MAX_PUSH_COMMITS} new commits; split it")
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    url = pc["git_url"].replace("{repo}", rc["name"])
+    res = _git(pc, "push", url, f"{head}:refs/heads/{branch}",
+               env_extra={"http.extraheader": f"Authorization: Basic {basic}"})
+    if res.returncode:
+        raise BrokerError("git push was refused: " + redact((res.stderr or res.stdout).strip())[:400])
+    return {"branch": branch, "head": head, "pushed": True, "was": on_remote}
+
+
+HANDLERS = {"status": op_status, "open_pr": op_open_pr, "ready": op_ready, "check": op_check,
+            "update_branch": op_update_branch, "merge": op_merge, "publish_group": op_publish_group,
+            "push": op_push, "member_approval": op_member_approval, "group_pr": op_group_pr, "group_base": op_group_base, "comment": op_comment, "label": op_label, "close_pr": op_close_pr}
+
+
+# ---- Server ------------------------------------------------------------------
+
+
+def peer_credentials(sock):
+    """(pid, uid, gid) of the process on the other end of a Unix socket (Linux)."""
+    if not hasattr(socket, "SO_PEERCRED"):
+        raise BrokerError("the broker needs Linux (SO_PEERCRED) to know who is calling", "config")
+    raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    return struct.unpack("3i", raw)
+
+
+def _status_fields(path):
+    out = {}
+    for line in Path(path).read_text().splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            out[k.strip()] = v.split()
+    return out
+
+
+def verify_peer(pid, uid, proc="/proc"):
+    """The calling process, as /proc shows it: visible in the broker's PID namespace,
+    the same uid in all four slots (real, effective, saved, filesystem), and in the
+    same nesting of PID namespaces as the broker (a containerised caller is refused,
+    even if its uid maps to a coordinator's)."""
+    if not pid or pid <= 0:
+        raise BrokerError("the calling process isn't visible to the broker (it runs in another PID namespace, "
+                          "such as a container); only the coordinator on this host may call it", "peer")
+    try:
+        theirs = _status_fields(Path(proc) / str(pid) / "status")
+        mine = _status_fields(Path(proc) / "self" / "status")
+    except (OSError, ValueError) as e:
+        raise BrokerError(f"the broker can't verify calling process {pid} through {proc} "
+                          f"({getattr(e, 'strerror', None) or e}); /proc must be readable (no hidepid)", "peer")
+    ids = theirs.get("Uid") or []
+    if len(ids) != 4 or any(not x.isdigit() or int(x) != uid for x in ids):
+        raise BrokerError(f"calling process {pid} doesn't run as uid {uid} throughout (uids {' '.join(ids)}); "
+                          "refused", "peer")
+    if "NSpid" not in mine or "NSpid" not in theirs:
+        raise BrokerError("this kernel doesn't show PID namespaces in /proc, so the broker can't tell a container "
+                          "from the host; refused", "peer")
+    if len(theirs["NSpid"]) != len(mine["NSpid"]):
+        raise BrokerError(f"calling process {pid} runs in another PID namespace (a container); only the "
+                          "coordinator on this host may call the broker", "peer")
+
+
+class Broker:
+    def __init__(self, conf, github=None, proc="/proc"):
+        self.conf = conf
+        self.proc = proc
+        self.gh = github or GitHub(conf)
+        self.lock = threading.Lock()  # one GitHub operation at a time keeps the audit log in order
+
+    def log(self, entry):
+        path = self.conf.get("log")
+        if not path:
+            return
+        entry = redact({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **entry})
+        try:
+            p = Path(path).expanduser()
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a") as f:
+                f.write(json.dumps(entry) + "\n")
+        except OSError:
+            pass
+
+    def handle(self, raw, peer):
+        pid, uid, _gid = peer
+        req = {}
+        try:
+            if uid in self.conf.get("worker_uids", ()):
+                raise BrokerError(f"uid {uid} is an agent (worker) account; only the coordinator account may use "
+                                  "the Factory GitHub App broker", "peer")
+            if uid not in self.conf["allowed_uids"]:
+                raise BrokerError(f"user {uid} isn't allowed to use the Factory GitHub App broker", "peer")
+            verify_peer(pid, uid, self.proc)
+            try:
+                req = json.loads(raw)
+            except ValueError:
+                raise BrokerError("the request isn't JSON")
+            if not isinstance(req, dict) or req.get("op") not in OPS:
+                raise BrokerError(f"unknown operation {req.get('op') if isinstance(req, dict) else ''!r}")
+            with self.lock:
+                out = HANDLERS[req["op"]](self.gh, self.conf, req)
+            res = {"ok": True, **out}
+        except BrokerError as e:
+            res = {"ok": False, "error": str(e), "code": e.code}
+        except Exception as e:  # noqa: BLE001 - every failure is an answer, never a crash
+            res = {"ok": False, "error": f"the broker failed: {type(e).__name__}: {e}", "code": "internal"}
+        res = redact(res)
+        verdict = res.get("verdict") or {}
+        self.log({"op": req.get("op") if isinstance(req, dict) else None,
+                  "repo": req.get("repo") if isinstance(req, dict) else None,
+                  "pr": req.get("pr") if isinstance(req, dict) else None,
+                  "head": req.get("head") if isinstance(req, dict) else None,
+                  "peer_uid": uid, "peer_pid": pid, "ok": res["ok"], "code": res.get("code"),
+                  "state": verdict.get("state"), "merged": res.get("merged"),
+                  "error": res.get("error"), "reasons": verdict.get("reasons")})
+        return res
+
+    def serve(self, ready=None, stop=None):
+        path = Path(self.conf["socket"])
+        gid = self.conf.get("socket_gid")
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o750 if gid is not None else 0o700)
+        pst = os.lstat(path.parent)
+        if stat.S_ISLNK(pst.st_mode) or pst.st_uid != os.getuid() or pst.st_mode & 0o027:
+            raise BrokerError(f"the socket's folder {path.parent} must be a real folder the broker owns with no "
+                              f"write access for others and none at all for everyone else "
+                              f"(it's mode {oct(pst.st_mode & 0o777)})", "config")
+        if gid is not None:
+            try:
+                os.chown(path.parent, -1, gid)
+            except PermissionError:
+                raise BrokerError(f"the broker can't give {path.parent} to socket_group {gid}; add the broker's "
+                                  "own account to that group (it's the only non-coordinator allowed in it)", "config")
+            os.chmod(path.parent, 0o750)
+        # One broker per socket: a second one would race the first on every merge.
+        self._lockf = open(str(path) + ".lock", "a+")
+        try:
+            fcntl.flock(self._lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise BrokerError(f"another broker is already serving {path}", "config")
+        if path.exists() or path.is_symlink():
+            if not stat.S_ISSOCK(os.lstat(path).st_mode):
+                raise BrokerError(f"{path} exists and isn't a socket", "config")
+            path.unlink()
+        broker = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                try:
+                    peer = peer_credentials(self.request)
+                    raw = self.rfile.readline(MAX_REQUEST + 1)
+                    if len(raw) > MAX_REQUEST:
+                        res = {"ok": False, "error": "request too large", "code": "refused"}
+                    else:
+                        res = broker.handle(raw.decode(errors="replace"), peer)
+                except BrokerError as e:
+                    res = {"ok": False, "error": str(e), "code": e.code}
+                self.wfile.write((json.dumps(res) + "\n").encode())
+
+        class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+        old = os.umask(0o177)
+        try:
+            server = Server(str(path), Handler)
+        finally:
+            os.umask(old)
+        mode = self.conf.get("socket_mode", 0o600)
+        mode = int(str(mode), 8) if isinstance(mode, str) else int(mode)
+        if gid is not None:
+            os.chown(path, -1, gid)
+        os.chmod(path, mode & 0o660)
+        self.server = server
+        if ready:
+            ready.set()
+        try:
+            server.serve_forever(poll_interval=0.2)
+        finally:
+            server.server_close()
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+# ---- Client ------------------------------------------------------------------
+
+
+def request(socket_path, op, timeout=90, **payload):
+    """Ask the broker for one operation. Returns its answer (redacted). Raises
+    BrokerError when the broker can't be reached: callers never fall back to
+    another credential."""
+    path = str(Path(str(socket_path or "")).expanduser())
+    if not socket_path:
+        raise BrokerError("no broker socket is configured (config.json github.app.broker)", "unavailable")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(path)
+            s.sendall((json.dumps({"op": op, **payload}) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+    except PermissionError:
+        raise BrokerError(f"this account (uid {os.getuid()}) can't open the broker socket {path}: only the "
+                          "coordinator account, in the broker's socket_group, may call the broker", "unavailable")
+    except (OSError, socket.timeout) as e:
+        raise BrokerError(f"the Factory GitHub App broker isn't answering at {path} "
+                          f"({getattr(e, 'strerror', None) or e})", "unavailable")
+    try:
+        return redact(json.loads(buf))
+    except ValueError:
+        raise BrokerError("the broker's answer isn't JSON", "unavailable")
+
+
+# ---- CLI ---------------------------------------------------------------------
+
+
+def _default_socket():
+    try:
+        conf = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text())
+        return ((conf.get("github") or {}).get("app") or {}).get("broker")
+    except (OSError, ValueError):
+        return None
+
+
+def main(argv):
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(__doc__.strip())
+        return 0
+    cmd, args = argv[0], argv[1:]
+    opts = {}
+    rest = []
+    while args:
+        a = args.pop(0)
+        if a in {"--config", "--socket"} and args:
+            opts[a[2:]] = args.pop(0)
+        else:
+            rest.append(a)
+    try:
+        if cmd in {"serve", "check-config"} and not rest and opts.get("config"):
+            conf = load_config(opts["config"])
+            if cmd == "check-config":
+                warnings = []
+                if conf["socket_gid"] is None:
+                    warnings.append("socket_mode 0600: only the broker's own account can open the socket; use 0660 "
+                                    "with socket_group so the coordinator can")
+                warnings += [f"auto_merge is on for {r['name']}: keep it off until refused and allowed merges are "
+                             "both proven" for r in conf["repos"].values() if r["auto_merge"]]
+                print(json.dumps({"ok": True, "app_id": conf["app_id"], "socket": conf["socket"],
+                                  "coordinator_uids": conf["allowed_uids"], "worker_uids": conf["worker_uids"],
+                                  "socket_group": conf["socket_gid"],
+                                  "repos": {r["name"]: {"auto_merge": r["auto_merge"],
+                                                        "policy": "factory-ci if GitHub refuses rules"
+                                                        if r["factory_ci"] else "protected",
+                                                        "permissions": {op: permissions_for(r, op) for op in OPS}}
+                                            for r in conf["repos"].values()},
+                                  "warnings": warnings}, indent=2))
+                return 0
+            print(f"ghapp: serving App {conf['app_id']} on {conf['socket']}", file=sys.stderr, flush=True)
+            Broker(conf).serve()
+            return 0
+        sock = opts.get("socket") or _default_socket()
+        if cmd == "status" and len(rest) == 1:
+            res = request(sock, "status", repo=rest[0])
+        elif cmd == "check" and len(rest) == 3:
+            res = request(sock, "check", repo=rest[0], pr=rest[1], head=rest[2])
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 2
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    except BrokerError as e:
+        print(f"ghapp: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""The worker that runs a queued job's rounds on its own. The code and the full usage are in factory/lib/factorylib/runner.py."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from factorylib.runner import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -238,8 +238,14 @@ installer simulation. The separate root-owned installer simulation in CI must
 run in its appropriate environment.
 
 `/factory run` builds open GitHub issues labeled `factory` through intake,
-spec, build, gate, review and approval, one PR per issue. Every merge requires
-a maintainer on GitHub. Labeling an issue does not grant guarded-lane authority.
+spec, build, gate, review and approval, one PR per issue. Agents never approve
+or merge. A maintainer approves one exact PR head in Factory (the board's Accept,
+or `factory/bin/job accept` in their own terminal; their GitHub role must be
+maintain or admin). Factory then syncs the branch, runs the gate, waits for
+GitHub's checks on that head and submits a normal GitHub merge pinned to it.
+A new push needs a new approval, guarded-lane work needs its own separate
+approval, and GitHub's branch rules and deployment restrictions still apply.
+Labeling an issue does not grant guarded-lane authority.
 State is in `factory/jobs/` (gitignored) and `factory/bin/job` is its only writer.
 Dashboard: `cd factory && python3 -m http.server --bind 127.0.0.1`, then open
 http://localhost:8000/dashboard.html.
