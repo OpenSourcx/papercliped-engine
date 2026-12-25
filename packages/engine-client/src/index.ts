@@ -39,6 +39,8 @@ import type {
   IssueStatus,
   IssueWorkProduct,
   Project,
+  ProjectAccessMember,
+  ProjectAccessSubjectType,
   ProjectStatus,
   Routine,
   RoutineDetail,
@@ -60,7 +62,7 @@ import type {
 export type {
   ActivityEvent, Agent, AgentRole, AgentSkillSnapshot, Approval, AttentionFeed, AttentionItem, BudgetIncident, BudgetOverview, BudgetPolicySummary, Company, CompanyArtifact, CompanyArtifactsResponse, CompanySearchResponse,
   CompanySecret, CompanySkillDetail, CompanySkillFileDetail, CompanySkillListItem, CostByAgent, CostByAgentModel, CostByProject, CostByProviderModel, CostSummary, DashboardSummary, ExecutionWorkspace, Goal, GoalLevel,
-  GoalStatus, HeartbeatRun, InboxDismissal, Issue, IssueAttachment, IssueComment, IssueLabel, IssuePriority, IssueStatus, IssueWorkProduct, Project, ProjectStatus, Routine, RoutineDetail, RoutineListItem,
+  GoalStatus, HeartbeatRun, InboxDismissal, Issue, IssueAttachment, IssueComment, IssueLabel, IssuePriority, IssueStatus, IssueWorkProduct, Project, ProjectAccessMember, ProjectAccessSubjectType, ProjectStatus, Routine, RoutineDetail, RoutineListItem,
   RoutineRevision, RoutineRun, RoutineRunSummary, RoutineTrigger, RoutineTriggerSecretMaterial, SidebarBadges, WorkspaceOverviewResponse,
 };
 
@@ -169,6 +171,8 @@ export const ENGINE_PATHS = {
   goal: "/api/goals/{id}",
   projects: "/api/companies/{companyId}/projects",
   project: "/api/projects/{id}",
+  projectAccessMembers: "/api/projects/{id}/access-members",
+  projectAccessMember: "/api/projects/{id}/access-members/{memberId}",
   approvals: "/api/companies/{companyId}/approvals",
   approve: "/api/approvals/{id}/approve",
   reject: "/api/approvals/{id}/reject",
@@ -464,6 +468,10 @@ export function createEngineClient(opts: { base?: string; fetch?: Fetch } = {}) 
       get: (id: string) => call<Project>("GET", P.project, { id }),
       update: (id: string, body: Partial<CreateProjectBody>) => call<Project>("PATCH", P.project, { id }, body),
       remove: (id: string) => call<unknown>("DELETE", P.project, { id }),
+      /** Who may see a private project. The engine decides who may read or change this. */
+      accessMembers: (id: string) => call<ProjectAccessMember[]>("GET", P.projectAccessMembers, { id }),
+      addAccessMember: (id: string, subjectType: ProjectAccessSubjectType, subjectId: string) => call<unknown>("POST", P.projectAccessMembers, { id }, { subjectType, subjectId }),
+      removeAccessMember: (id: string, memberId: string) => call<unknown>("DELETE", P.projectAccessMember, { id, memberId }),
     },
     approvals: {
       list: (companyId: string, status?: string) => call<Approval[]>("GET", P.approvals, { companyId }, undefined, { status }),

@@ -39,6 +39,21 @@ describe("the /engine/api allow-list", () => {
     }
   });
 
+  it("opens a private project's member routes and nothing beside them", () => {
+    expect(enginePath("/engine/api/projects/p1/access-members")).toBe("/api/projects/p1/access-members");
+    expect(enginePath("/engine/api/projects/p1/access-members/m1")).toBe("/api/projects/p1/access-members/m1");
+    for (const p of [
+      "/engine/api/projects/p1/workspaces",
+      "/engine/api/projects/p1/access-members/m1/x",
+      "/engine/api/projects/p1/access-members-x",
+      "/engine/api/projects/p1/access-members/m1%2Fx",
+      "/engine/api/projects//access-members",
+      "/engine/api/companies/c1/access-members",
+    ]) {
+      expect(() => enginePath(p), p).toThrow();
+    }
+  });
+
   it("only extra routes given explicitly open more (test engines)", () => {
     expect(() => enginePath("/engine/api/echo")).toThrow();
     expect(enginePath("/engine/api/echo", [/^\/api\/echo$/])).toBe("/api/echo");
