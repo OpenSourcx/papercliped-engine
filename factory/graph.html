@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14151b">
+<meta name="color-scheme" content="dark">
+<title>Software Factory · Graph</title>
+<style>
+  :root {
+    --bg: #14151b; --panel: #1a1c24; --card: #20222c; --card-hover: #252835; --line: #2b2e3b;
+    --text: #e4e5ea; --muted: #868ba0; --faint: #5b6075; --active: #8be9fd; --pass: #50fa7b;
+    --changes: #ffb86c; --human: #ff5555; --merged: #bd93f9;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+  button, a { font: inherit; color: inherit; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 24px 28px 6px; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  h1 .sub { font-weight: 400; color: var(--faint); font-size: 13px; margin-left: 8px; font-family: var(--mono); }
+  .head-right { display: flex; gap: 10px; align-items: baseline; }
+  .status { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .status.error { color: var(--human); }
+  .btn { background: none; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; padding: 3px 10px;
+         color: var(--muted); font-family: var(--mono); font-size: 11.5px; text-decoration: none; display: inline-block; }
+  .btn:hover, .btn:focus-visible { color: var(--text); border-color: var(--muted); }
+  .btn.primary { color: var(--bg); background: var(--pass); border-color: var(--pass); }
+  .btn[disabled] { opacity: .5; cursor: default; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 12px 28px 0; font-family: var(--mono); font-size: 11.5px; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; background: none; cursor: pointer; color: var(--muted); }
+  .chip.on { color: var(--text); background: var(--card-hover); border-color: var(--muted); }
+  main { padding: 16px 28px 48px; display: grid; gap: 22px; }
+  .project { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .project > h2 { margin: 0 0 10px; font-size: 15px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .project > h2 .counts { font-family: var(--mono); font-size: 11.5px; color: var(--muted); font-weight: 400; }
+  .lane { margin: 10px 0 0 6px; padding-left: 14px; border-left: 1px solid var(--line); }
+  .lane > h3 { margin: 0 0 6px; font-size: 11.5px; font-family: var(--mono); color: var(--muted); font-weight: 500; text-transform: uppercase; letter-spacing: .04em; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .node { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+          text-align: left; cursor: pointer; min-width: 0; max-width: 100%; }
+  .node:hover, .node:focus-visible { background: var(--card-hover); border-color: var(--muted); outline: none; }
+  .node .t { display: block; font-weight: 500; overflow-wrap: anywhere; }
+  .node .m { display: block; font-family: var(--mono); font-size: 11px; color: var(--faint); }
+  .badge { display: inline-flex; gap: 5px; align-items: center; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .badge .i { width: 1.2em; text-align: center; }
+  .s-green { border-color: color-mix(in srgb, var(--pass) 60%, var(--line)); }
+  .s-green .badge { color: var(--pass); }
+  .s-live .badge { color: var(--active); }
+  .s-you .badge { color: var(--changes); }
+  .s-bad { border-color: color-mix(in srgb, var(--human) 50%, var(--line)); }
+  .s-bad .badge { color: var(--human); }
+  /* A worker really running: the same green the board's dot pulses, pulsing here
+     too, with the words beside it. Still motion, so reduced motion turns it off. */
+  .s-running { border-color: color-mix(in srgb, var(--pass) 60%, var(--line)); }
+  .s-running .badge { color: var(--pass); animation: live 1.6s ease-in-out infinite; }
+  .pill.s-running { color: var(--pass); }
+  @keyframes live { 0%, 100% { opacity: 1 } 50% { opacity: 0.55 } }
+  @media (prefers-reduced-motion: reduce) {
+    .s-running .badge { animation: none; }
+  }
+  .group { display: block; width: 100%; }
+  .group .members { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; align-items: center; }
+  .pill { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; color: var(--muted); }
+  .pill.s-green { color: var(--pass); } .pill.s-live { color: var(--active); } .pill.s-you { color: var(--changes); } .pill.s-bad { color: var(--human); }
+  .s-idle .badge, .pill.s-idle { color: var(--faint); }
+  /* In the group's branch, not merged: its own colour, never the green of merged work. */
+  .s-integrated { border-color: color-mix(in srgb, #8be9fd 55%, var(--line)); }
+  .s-integrated .badge, .pill.s-integrated { color: #8be9fd; }
+  .arrow { color: var(--faint); font-size: 11px; }
+  .empty { color: var(--faint); font-size: 12.5px; }
+  .note { color: var(--muted); font-size: 12.5px; }
+  .warn { color: var(--changes); font-size: 12.5px; }
+  /* Group view */
+  .gv-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; }
+  .gv-head h2 { margin: 0; font-size: 17px; }
+  .layers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(180px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+  .layer { display: grid; gap: 8px; align-content: start; }
+  .layer > .lh { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+  .node .after { display: block; font-size: 11px; color: var(--faint); font-family: var(--mono); }
+  .checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+  .checks li { display: flex; gap: 8px; align-items: baseline; }
+  .checks .i { font-family: var(--mono); }
+  .checks .ok { color: var(--pass); }
+  details { border-top: 1px solid var(--line); padding: 8px 0; }
+  summary { cursor: pointer; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+  pre.text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; color: var(--text); margin: 8px 0 0; }
+  .hist { list-style: none; padding: 0; margin: 8px 0 0; font-family: var(--mono); font-size: 11.5px; color: var(--muted); display: grid; gap: 2px; }
+  .closebar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .msg { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .msg.bad { color: var(--human); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  @media (max-width: 640px) {
+    header { padding: 16px 14px 4px; padding-top: max(16px, env(safe-area-inset-top)); }
+    .chips { padding: 10px 14px 0; }
+    main { padding: 12px 14px 40px; }
+    .lane { margin-left: 2px; padding-left: 10px; }
+    .layers { grid-auto-flow: row; grid-auto-columns: auto; }
+    .node { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Software factory<span class="sub" id="sub">graph</span></h1>
+  <div class="head-right">
+    <span class="status" id="status" role="status">loading…</span>
+    <a class="btn" id="back" href="./">Board</a>
+  </div>
+</header>
+<nav class="chips" id="chips" aria-label="Projects"></nav>
+<main id="main" aria-live="polite"></main>
+
+<script>
+// Read-first: everything here comes from GET api/graph and api/group, which read
+// the factory's own job, runner and group files. Opening this page starts
+// nothing. The only change it can make is closing a complete group, through
+// POST api/act, with the same permission the board's Accept and Reject use.
+const POLL_MS = 3000
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const hashParam = (k) => decodeURIComponent((location.hash.match(new RegExp(`[#&]${k}=([^&]+)`)) || [])[1] || '')
+
+// Every status the engine reports, with an icon and words: colour never stands alone.
+const STATUS = {
+  done: ['✓', 'green'], complete: ['✓', 'green'],
+  running: ['●', 'live'], queued: ['◌', 'live'], open: ['○', ''], pending: ['○', ''],
+  stalled: ['⚠', 'bad'], rejected: ['✕', 'bad'], failed: ['✕', 'bad'], missing: ['✕', 'bad'], blocked: ['⊘', 'bad'],
+  'needs-you': ['!', 'you'], approval: ['!', 'you'], 'needs-info': ['?', 'you'], 'approval-to-start': ['!', 'you'],
+  acceptance: ['◐', 'you'], waiting: ['…', ''], scheduled: ['◷', ''], ready: ['▷', ''], planned: ['○', ''],
+  closed: ['▣', ''], integrated: ['⇢', 'integrated'],
+}
+// One job, one light. `health` comes from factory/bin/runner through the board and
+// is the same state the main board's dot uses: a worker really running, finished,
+// waiting with no worker, or stopped. The icon and the words still carry it too.
+// The board's five lights, in the graph's words. `idle` is grey -- the node keeps
+// the muted default, because nobody being on a job yet is not a warning.
+const HEALTH_TONE = { running: 's-running', done: 's-green', waiting: 's-you',
+                      stopped: 's-bad', idle: 's-idle', integrated: 's-integrated' }
+function tone(status, green, health) {
+  if (green === true) return 's-green'
+  if (health && HEALTH_TONE[health]) return HEALTH_TONE[health]
+  const t = (STATUS[status] || ['', ''])[1]
+  return t && !(status === 'closed') ? `s-${t}` : ''
+}
+const icon = (status, green) => green === true ? '✓' : (STATUS[status] || ['•'])[0]
+const badge = (status, label, green) =>
+  `<span class="badge"><span class="i" aria-hidden="true">${esc(icon(status, green))}</span><span>${esc(label)}</span></span>`
+
+let data = null, session = null, showClosed = false, polling = false, lastHtml = ''
+let filter = hashParam('project'), groupId = hashParam('group'), groupView = null
+let closeMsg = null, confirming = false
+let starting = null, startMsg = null, sending = false // the member being approved, and what came of the last one
+
+async function getJSON(url) {
+  const res = await fetch(url, { cache: 'no-store' })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(body.error || `HTTP ${res.status}`), { status: res.status })
+  return body
+}
+
+function jobHref(project, id) {
+  return `./#project=${encodeURIComponent(project)}&job=${encodeURIComponent(id)}`
+}
+
+function jobNode(project, j) {
+  const meta = [j.id, j.issue != null ? `#${j.issue}` : '', j.pr ? `PR #${j.pr}` : '',
+    own(j) ? `→ ${j.target_branch}` : ''].filter(Boolean).join(' · ')
+  const green = j.done === true
+  const why = j.reason ? `. ${j.reason}` : ''
+  return `<a class="node ${tone(j.status, green, j.health)}" href="${esc(jobHref(project, j.id))}"
+    title="${esc(`${j.label}${why}`)}"
+    aria-label="${esc(`${j.title}: ${j.label}${why}. Open its details`)}">
+    <span class="t">${esc(j.title)}</span><span class="m">${esc(meta)}</span>${badge(j.status, j.label, green)}</a>`
+}
+
+// A group (or a member, or a job) whose target branch is its task group's own, not the
+// project default. Only then is the branch worth the room: everything else targets the
+// project's base_branch as it always did.
+const own = (x) => String(x?.target_source || '').startsWith('group:') && x.target_branch
+
+function memberPill(m) {
+  return `<span class="pill ${tone(m.status, m.done, m.health)}"><span aria-hidden="true">${esc(icon(m.status, m.done))}</span> ${esc(m.title)}<span class="sr">: ${esc(m.label)}</span></span>`
+}
+
+function groupCard(project, g) {
+  const members = g.members.map((m, i) => (m.after.length && i ? '<span class="arrow" aria-hidden="true">→</span>' : '') + memberPill(m)).join('')
+  const met = g.acceptance.filter((a) => a.done).length
+  const inside = g.members.filter((m) => m.integrated).length
+  const meta = `${g.members.filter((m) => m.done).length} of ${g.members.length} jobs merged`
+    + (inside ? ` · ${inside} integrated, not merged` : '')
+    + ` · acceptance ${met} of ${g.acceptance.length}`
+    + (g.wait ? ` · ${g.wait}` : '')
+    + (own(g) ? ` · → ${g.target_branch}` : '')
+  return `<a class="node group ${tone(g.status, g.green)}" href="#project=${encodeURIComponent(project)}&group=${encodeURIComponent(g.id)}"
+    aria-label="${esc(`Task group ${g.title}: ${g.label}. Open the group`)}">
+    <span class="t">${esc(g.title)}</span><span class="m">${esc(g.id)} · ${esc(meta)}</span>
+    ${badge(g.status, g.label, g.green)}<span class="members">${members || '<span class="empty">No jobs yet</span>'}</span></a>`
+}
+
+function renderChips() {
+  const names = (data?.projects || []).map((p) => p.name)
+  const chip = (name, label) => `<button class="chip ${filter === name ? 'on' : ''}" data-project="${esc(name)}"
+    aria-pressed="${filter === name}">${esc(label)}</button>`
+  $('chips').innerHTML = names.length > 1 || filter ? chip('', 'All projects') + names.map((n) => chip(n, n)).join('') : ''
+}
+
+function renderGraph() {
+  const projects = (data.projects || []).filter((p) => !filter || p.name === filter)
+  if (!data.available) return '<p class="warn">This board has no factory/bin/group, so it can\'t show task groups. Update the factory.</p>'
+  if (!projects.length) return '<p class="empty">No projects on this board.</p>'
+  return projects.map((p) => {
+    const open = p.groups.filter((g) => g.state === 'open')
+    const closed = p.groups.filter((g) => g.state === 'closed')
+    const live = p.running.filter((j) => j.status === 'running').length
+    const counts = `${p.groups.length} group${p.groups.length === 1 ? '' : 's'} · ${p.standalone.length} standalone · ${live} running`
+    const shown = showClosed ? p.groups : open
+    return `<section class="project" aria-label="Project ${esc(p.name)}">
+      <h2>${esc(p.name)} <span class="counts">${esc(counts)}</span></h2>
+      ${p.error ? `<p class="warn">${esc(p.error)}</p>` : ''}
+      ${p.problems?.length ? `<p class="warn">Can't read group${p.problems.length > 1 ? 's' : ''}: ${esc(p.problems.join(', '))}. Jobs in this project won't start until that's fixed.</p>` : ''}
+      ${p.held?.groups?.length || p.held?.jobs?.length ? `<p class="warn">Kept for the owner, and never started: ${esc([...p.held.groups.map((g) => `group ${g}`), ...p.held.jobs.map((j) => `${j.id} (${j.state})`)].join(', '))}.</p>` : ''}
+      ${p.groups_supported === false ? '<p class="note">This project\'s factory has no task groups yet; every job is standalone.</p>' : ''}
+      <div class="lane"><h3>Running now</h3><div class="row">${p.running.map((j) => jobNode(p.name, j)).join('') || '<span class="empty">Nothing in a running stage.</span>'}</div></div>
+      <div class="lane"><h3>Task groups</h3><div class="row">${shown.map((g) => groupCard(p.name, g)).join('') || '<span class="empty">No open task groups.</span>'}</div>
+        ${closed.length ? `<button class="btn" data-toggle-closed style="margin-top:8px">${showClosed ? 'Hide' : 'Show'} closed (${closed.length})</button>` : ''}</div>
+      <div class="lane"><h3>Standalone jobs</h3><div class="row">${p.standalone.map((j) => jobNode(p.name, j)).join('') || '<span class="empty">No standalone jobs.</span>'}</div></div>
+    </section>`
+  }).join('')
+}
+
+// Members in columns by dependency depth: a member sits one column after the last thing it waits on.
+function layers(members) {
+  const depth = {}
+  for (const m of members) depth[m.key] = m.after.length ? Math.max(...m.after.map((a) => (depth[a] ?? 0) + 1)) : 0
+  const cols = []
+  for (const m of members) (cols[depth[m.key]] ||= []).push(m)
+  return cols
+}
+
+// Approve start: only on a member that waits for it, and only for someone who may. Everyone else is told who can.
+function startBar(m) {
+  const said = startMsg?.key === m.key
+    ? `<span class="msg ${startMsg.bad ? 'bad' : ''}" role="status">${esc(startMsg.text)}</span>` : ''
+  if (m.status !== 'approval-to-start') return said && `<div class="closebar">${said}</div>`
+  const key = esc(m.key), name = esc(m.title)
+  const who = (groupView.approvers || []).map((a) => a === 'local' ? 'the person at this computer' : a.replace(/^tailnet:/, '')).join(', ')
+  const act = !groupView.may_approve
+    ? `<span class="note">Only ${esc(who || 'nobody yet')} can approve this. Open this group on the board on the Factory computer, or ask to be added to <code>groups.approvers</code> in config.json.</span>`
+    : starting === m.key
+      ? `<span class="note">Let “${name}” start? Its pull request still needs its own review.</span>
+        <button class="btn primary" data-start-confirm="${key}" data-keep="yes-${key}" ${sending ? 'disabled' : ''}>Yes, approve start</button><button class="btn" data-start-cancel="${key}" data-keep="no-${key}">Not yet</button>`
+      : `<button class="btn primary" data-start="${key}" data-keep="start-${key}" aria-label="Approve start: ${name}">Approve start</button>`
+  return `<div class="closebar">${act}${said}</div>`
+}
+
+function memberNode(project, m) {
+  const meta = [m.job || (m.issue != null ? `issue #${m.issue}` : 'no issue yet'), m.required ? '' : 'optional',
+    m.needs_approval ? (m.approved ? 'start approved' : 'needs start approval') : '', m.not_before ? `not before ${m.not_before}` : '',
+    own(m) ? `→ ${m.target_branch}${m.target_recorded ? '' : ' (on start)'}` : '']
+    .filter(Boolean).join(' · ')
+  const inner = `<span class="t">${esc(m.title)}</span><span class="m">${esc(m.key)} · ${esc(meta)}</span>
+    ${m.after.length ? `<span class="after">after ${esc(m.after.join(', '))}</span>` : ''}${badge(m.status, m.label, m.done)}`
+  const why = m.reason ? `. ${m.reason}` : ''
+  return m.job
+    ? `<a class="node ${tone(m.status, m.done, m.health)}" href="${esc(jobHref(project, m.job))}" title="${esc(`${m.label}${why}`)}"
+        aria-label="${esc(`${m.title}: ${m.label}${why}. Open its details`)}">${inner}</a>${startBar(m)}`
+    : `<div class="node ${tone(m.status, m.done, m.health)}" role="group" aria-label="${esc(`${m.title}: ${m.label}`)}" style="cursor:default">${inner}${startBar(m)}</div>`
+}
+
+function renderGroup() {
+  const g = groupView.group, project = groupView.project
+  const cols = layers(g.members)
+  const can = session?.actions && g.status === 'complete'
+  const texts = Object.entries(g.texts || {}).filter(([, t]) => t.trim())
+  return `<section class="project" aria-label="Task group ${esc(g.title)}">
+    <p><a class="btn" href="#project=${encodeURIComponent(project)}">← ${esc(project)}</a></p>
+    <div class="gv-head ${tone(g.status, g.green)}"><h2>${esc(g.title)}</h2>${badge(g.status, g.label, g.green)}
+      <span class="m" style="font-family:var(--mono);font-size:11px;color:var(--faint)">${esc(g.id)} · target branch ${esc(g.target_branch || '?')}${own(g) ? ' (this group\'s own)' : ' (the project default)'}${g.closed_at ? ` · closed ${esc(g.closed_at)} by ${esc(g.closed_by)}` : ''}</span></div>
+    <div class="lane"><h3>Jobs</h3>${g.members.length ? `<div class="layers">${cols.map((c, i) =>
+      `<div class="layer"><span class="lh">${i === 0 ? 'First' : `Then (step ${i + 1})`}</span>${c.map((m) => memberNode(project, m)).join('')}</div>`).join('')}</div>`
+      : '<span class="empty">No jobs in this group yet.</span>'}</div>
+    <div class="lane"><h3>Acceptance</h3>${g.acceptance.length ? `<ul class="checks">${g.acceptance.map((a) =>
+      `<li><span class="i ${a.done ? 'ok' : ''}" aria-hidden="true">${a.done ? '✓' : '○'}</span><span><b>${esc(a.key)}</b> ${esc(a.text)}
+        <span class="sr">${a.done ? 'met' : 'not met yet'}</span>${a.done ? `<span class="m" style="font-family:var(--mono);font-size:11px;color:var(--faint)"> · met by ${esc(a.by)} ${esc(a.at)}${a.evidence ? ` · ${esc(a.evidence)}` : ''}</span>` : ''}</span></li>`).join('')}</ul>`
+      : '<span class="empty">No acceptance declared yet, so the group can\'t be complete.</span>'}</div>
+    <div class="lane">
+      ${texts.map(([k, t]) => `<details><summary>Group ${esc(k)}</summary><pre class="text">${esc(t)}</pre></details>`).join('')}
+      ${g.outputs?.length ? `<details><summary>Outputs (${g.outputs.length})</summary><pre class="text">${esc(g.outputs.join('\n'))}</pre></details>` : ''}
+      ${g.evidence_files?.length ? `<details><summary>Evidence (${g.evidence_files.length})</summary><pre class="text">${esc(g.evidence_files.join('\n'))}</pre></details>` : ''}
+      <details><summary>History (${g.history.length})</summary><ul class="hist">${g.history.slice().reverse().map((e) =>
+        `<li>${esc(e.at)} · ${esc(e.actor)} · ${esc(e.event)}${e.member ? ` ${esc(e.member)}` : ''}${e.item ? ` ${esc(e.item)}` : ''}${e.job ? ` → ${esc(e.job)}` : ''}</li>`).join('')}</ul></details>
+    </div>
+    ${g.state === 'open' ? `<div class="closebar">
+      ${can ? (confirming
+        ? `<button class="btn primary" data-close-confirm>Close the group</button><button class="btn" data-close-cancel>Keep it open</button>`
+        : '<button class="btn" data-close>Close and archive</button>')
+        : `<span class="note">${g.status === 'complete' ? 'You can close it from the board on this machine.' : 'It can be closed once every required job is merged and its acceptance is met.'}</span>`}
+      ${closeMsg ? `<span class="msg ${closeMsg.bad ? 'bad' : ''}" role="status">${esc(closeMsg.text)}</span>` : ''}</div>` : ''}
+  </section>`
+}
+
+function render() {
+  renderChips()
+  let html
+  if (groupId) html = groupView ? renderGroup() : '<p class="empty">Loading the group…</p>'
+  else html = data ? renderGraph() : ''
+  $('sub').textContent = groupId ? `graph · ${groupId}` : filter ? `graph · ${filter}` : 'graph'
+  $('back').href = filter ? `./#project=${encodeURIComponent(filter)}` : './'
+  if (html !== lastHtml) {
+    const focus = document.activeElement?.getAttribute?.('data-keep') || null
+    $('main').innerHTML = html
+    lastHtml = html
+    if (focus) document.querySelector(`[data-keep="${CSS.escape(focus)}"]`)?.focus()
+  }
+}
+
+async function poll() {
+  const st = $('status')
+  try {
+    if (groupId) {
+      try { groupView = await getJSON(`api/group?project=${encodeURIComponent(filter)}&group=${encodeURIComponent(groupId)}`) }
+      catch (e) { if (e.status === 404) { groupView = null; lastHtml = ''; $('main').innerHTML = `<p class="warn">${esc(e.message)}.</p> <a class="btn" href="#project=${encodeURIComponent(filter)}">Back to the graph</a>`; return setOk() } throw e }
+      if (!data) data = await getJSON('api/graph')
+    } else {
+      data = await getJSON('api/graph')
+      if (filter && !data.projects.some((p) => p.name === filter)) filter = ''
+    }
+    render()
+    setOk()
+  } catch (e) {
+    st.className = 'status error'
+    st.textContent = e.message
+  }
+}
+function setOk() {
+  const st = $('status')
+  st.className = 'status'
+  st.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+async function tick() {
+  if (document.hidden || polling) return
+  polling = true
+  try { await poll() } finally { polling = false }
+}
+
+async function approveStart(key) {
+  sending = true
+  try {
+    startMsg = { key, text: await post({ action: 'approve-start', project: filter, group: groupId, member: key, confirm: true }) }
+  } catch (e) { startMsg = { key, text: e.message, bad: true } }
+  sending = false; starting = null; lastHtml = ''
+  await poll()
+}
+
+async function post(body) {
+  const res = await fetch('api/act', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Factory-Token': session?.token || '' },
+    body: JSON.stringify(body),
+  })
+  const said = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(said.error || `HTTP ${res.status}`)
+  return said.message
+}
+
+async function closeGroup() {
+  try {
+    closeMsg = { text: await post({ action: 'close-group', project: filter, group: groupId, confirm: true }) }
+  } catch (e) { closeMsg = { text: e.message, bad: true } }
+  confirming = false
+  lastHtml = ''
+  await tick()
+}
+
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('button')
+  if (!t) return
+  if (t.dataset.project !== undefined) {
+    filter = t.dataset.project
+    groupId = ''
+    history.replaceState(null, '', filter ? `#project=${encodeURIComponent(filter)}` : location.pathname)
+    lastHtml = ''; render(); return
+  }
+  if (t.hasAttribute('data-toggle-closed')) { showClosed = !showClosed; lastHtml = ''; render(); return }
+  if (t.hasAttribute('data-close')) { confirming = true; closeMsg = null; lastHtml = ''; render(); document.querySelector('[data-close-confirm]')?.focus(); return }
+  if (t.hasAttribute('data-close-cancel')) { confirming = false; lastHtml = ''; render(); return }
+  if (t.dataset.start) return choose(t.dataset.start, 'yes')
+  if (t.dataset.startCancel) return choose(null, 'start', t.dataset.startCancel)
+  if (t.dataset.startConfirm && !sending) { t.disabled = true; approveStart(t.dataset.startConfirm) }
+  if (t.hasAttribute('data-close-confirm')) { t.disabled = true; closeGroup() }
+})
+
+function choose(key, then, at = key) {
+  starting = key; startMsg = null; lastHtml = ''; render()
+  document.querySelector(`[data-keep="${CSS.escape(`${then}-${at}`)}"]`)?.focus()
+}
+
+window.addEventListener('hashchange', () => {
+  filter = hashParam('project'); groupId = hashParam('group')
+  groupView = null; confirming = false; closeMsg = starting = startMsg = null; lastHtml = ''
+  render(); tick()
+})
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick() })
+
+getJSON('api/session').then((s) => { session = s }).catch(() => { session = null }).finally(() => { tick(); setInterval(tick, POLL_MS) })
+</script>
+</body>
+</html>

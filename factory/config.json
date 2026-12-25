@@ -40,7 +40,9 @@
     "factory/bin/*",
     ".claude/skills/factory/*",
     ".claude/agents/*",
-    "AGENTS.md"
+    "AGENTS.md",
+    "factory/lib/*",
+    "factory/PROJECT.md"
   ],
   "skills": {
     "builder": [
@@ -185,5 +187,32 @@
       "branch": "factory-jobs",
       "push": true
     }
+  },
+  "accept": {
+    "agents": false,
+    "roles": [
+      "admin",
+      "maintain"
+    ]
+  },
+  "github": {
+    "wait_for_checks": true,
+    "required_checks": [
+      "checks",
+      "governance",
+      "deploy-simulation"
+    ],
+    "guarded_paths": [
+      ".github/*",
+      "deploy/*",
+      "factory/*",
+      ".claude/*",
+      ".agents/*",
+      "AGENTS.md",
+      "CLAUDE.md",
+      "MANIFESTO.md",
+      "SECURITY.md",
+      "docs/SECURITY.md"
+    ]
   }
 }
