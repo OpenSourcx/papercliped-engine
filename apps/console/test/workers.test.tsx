@@ -166,6 +166,16 @@ describe("worker detail", () => {
     return wrap(<Routes><Route path="/pve/datacenter/workers/:id" element={<WorkerDetailPage />} /></Routes>, "/pve/datacenter/workers/w1");
   };
 
+  it("shows the worker account as a machine value, and its absence as words", async () => {
+    const w = worker();
+    w.capabilities!.execution = { user: "epaperclip-worker", uid: 1001, shellSlots: 2, reserveMemoryMb: 1600 };
+    const { unmount } = detail(w);
+    expect((await screen.findByText("epaperclip-worker")).className).toContain("font-mono");
+    unmount();
+    delete w.capabilities!.execution;
+    detail(w);
+    expect((await screen.findByText("Worker account")).nextElementSibling).toMatchObject({ textContent: "Not reported", className: expect.not.stringContaining("font-mono") });
+  });
   it("shows capabilities, connection, leases and activity", async () => {
     detail();
     expect(await screen.findByRole("heading", { name: "Orion" })).toBeTruthy();

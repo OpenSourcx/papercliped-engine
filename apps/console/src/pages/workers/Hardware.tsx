@@ -34,7 +34,7 @@ export function CapabilityFacts({ c }: { c: Capabilities | null }) {
       <Fact label="Memory" mono>{gb(c.memMb)}</Fact>
       <Fact label="GPU">{gpuText(c)}</Fact>
       <Fact label="Storage">{c.storage.length === 0 ? "Not reported" : c.storage.map((s) => `${s.path}: ${Math.round(s.freeGb)} of ${Math.round(s.totalGb)} GB free`).join("; ")}</Fact>
-      <Fact label="Worker account">{c.execution?.user ?? "Not reported"}</Fact>
+      <Fact label="Worker account" mono={!!c.execution}>{c.execution?.user ?? "Not reported"}</Fact>
       <Fact label="Workspace root" mono className="col-span-2 sm:col-span-1">{c.workspaceRoot}</Fact>
       <Fact label="Installed models" className="col-span-2 sm:col-span-3">{c.inference ? (c.inference.models.length ? <InstalledModels inference={c.inference} /> : `${c.inference.runtime}, no models`) : "No model runtime"}</Fact>
       <div className="col-span-2 sm:col-span-3 min-w-0">
