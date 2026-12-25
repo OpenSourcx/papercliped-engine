@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Install the factory into a project, and keep it up to date with the fork.
+
+Usage (from the project's root):
+  python3 <fork>/factory/bin/update --install --from <fork>
+                         first install: copy every file in factory/MANIFEST
+  python3 <fork>/factory/bin/update --install --adopt --from <fork> [--check]
+                         the project already has an older factory (copied by
+                         hand, from upstream or from an older fork): find the
+                         fork version it came from, then update from there,
+                         merging the project's own edits instead of overwriting
+  factory/bin/update             bring the project up to date with the fork
+  factory/bin/update --check     show what an update would do; change nothing
+  factory/bin/update --status    installed version, how far behind, local edits
+  factory/bin/update --diff      the project's own edits to factory files, as a diff
+                                 (to send a fix back to the fork)
+
+Options:
+  --from DIR     the fork's clone to read from (default: the one recorded at
+                 install, else a cache clone in ~/.cache/software-factory)
+  --ref REF      the fork version to update to (default origin/main; HEAD of
+                 --from when installing)
+  --no-fetch     don't fetch the fork first
+  --base COMMIT  with --adopt: the fork version the old install came from
+                 (default: the one whose files match the project's best)
+  --force        update even with jobs in progress; with --install, overwrite
+                 files that already exist
+
+How files are updated (modes are in factory/MANIFEST):
+  merge    the project's file is the installed version → take the fork's.
+           The fork didn't change it → keep the project's. Both changed → a
+           three-way merge (git merge-file); on a conflict the project's file is
+           left as is and the merge, with conflict markers, goes to
+           <file>.factory-merge for you to resolve.
+  config   config.json: new keys are added, values you changed are kept, values
+           you never changed follow the fork.
+  seed     checks.sh: installed once, never touched again.
+Every new version is written beside its file first, then all are moved into place in
+MANIFEST order, shared code before the commands that use it, and dropped files go last. A
+stopped update leaves commands that work; run it again to finish.
+factory/jobs/ is never touched. The installed version is recorded in
+factory/.source.json.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+DEFAULT_REPO = "KpnWorld/software-factory"
+SOURCE_FILE = "factory/.source.json"
+ACTIVE_OK = {"merged", "rejected", "needs-info", "needs-human"}
+
+
+def die(msg, code=1):
+    print(f"update: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def run(*cmd, cwd=None, check=True, data=None):
+    res = subprocess.run(list(cmd), cwd=cwd, capture_output=True, input=data)
+    if check and res.returncode != 0:
+        die(f"`{' '.join(map(str, cmd))}` failed: {res.stderr.decode(errors='replace').strip()[-400:]}")
+    return res
+
+
+class Source:
+    """The fork's git clone; reads any file at any commit without checking it out."""
+
+    def __init__(self, path):
+        self.path = Path(path).expanduser().resolve()
+        if not (self.path / ".git").exists() and run("git", "-C", self.path, "rev-parse", check=False).returncode:
+            die(f"{self.path} isn't a git clone of the fork")
+
+    def rev(self, ref):
+        res = run("git", "-C", self.path, "rev-parse", "--verify", f"{ref}^{{commit}}", check=False)
+        if res.returncode:
+            die(f"the fork has no {ref!r} (try --ref, or fetch it)")
+        return res.stdout.decode().strip()
+
+    def show(self, commit, path):
+        if not commit:
+            return None
+        res = run("git", "-C", self.path, "show", f"{commit}:{path}", check=False)
+        return res.stdout if res.returncode == 0 else None
+
+    def mode(self, commit, path):
+        out = run("git", "-C", self.path, "ls-tree", commit, "--", path, check=False).stdout.decode()
+        return out.split()[0] if out else None
+
+    def manifest(self, commit):
+        raw = self.show(commit, "factory/MANIFEST")
+        if raw is None:
+            return {}
+        entries = {}
+        for line in raw.decode().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                parts = line.split()
+                entries[parts[0]] = parts[1] if len(parts) > 1 else "merge"
+        return entries
+
+    def repo_name(self):
+        url = run("git", "-C", self.path, "remote", "get-url", "origin", check=False).stdout.decode().strip()
+        m = re.search(r"github\.com[:/](.+?)(?:\.git)?/?$", url)
+        return m.group(1) if m else DEFAULT_REPO
+
+
+def cache_clone(repo):
+    path = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "software-factory" / repo.replace("/", "-")
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if run("gh", "repo", "clone", repo, str(path), "--", "-q", check=False).returncode:
+            run("git", "clone", "-q", f"https://github.com/{repo}.git", str(path))
+    return path
+
+
+# ---- Merging ---------------------------------------------------------------
+
+
+def merge_file(local, base, new):
+    """Three-way merge of bytes. Returns (merged, clean)."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="factory-update-") as tmp:
+        paths = []
+        for name, data in (("local", local), ("base", base), ("new", new)):
+            p = Path(tmp) / name
+            p.write_bytes(data)
+            paths.append(str(p))
+        res = run("git", "merge-file", "-p", "-L", "this project", "-L", "installed", "-L", "fork",
+                  *paths, check=False)
+        if res.returncode < 0 or res.returncode > 127:
+            die("git merge-file failed")
+        return res.stdout, res.returncode == 0
+
+
+def merge_config(base, local, new):
+    """Values the project changed win; values it never changed follow the fork."""
+    if isinstance(local, dict) and isinstance(new, dict):
+        base = base if isinstance(base, dict) else {}
+        out = {}
+        for k, v in local.items():
+            out[k] = merge_config(base.get(k), v, new[k]) if k in new else v
+        for k, v in new.items():
+            if k not in local and k not in base:  # new in the fork (a key the project removed stays removed)
+                out[k] = v
+        return out
+    return new if local == base else local
+
+
+def dump_config(obj):
+    return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+# ---- Planning --------------------------------------------------------------
+
+
+def jobs_in_progress(project):
+    busy = []
+    for j in sorted((project / "factory" / "jobs").glob("*/job.json")):
+        try:
+            job = json.loads(j.read_text())
+        except ValueError:
+            continue
+        if job.get("stage") not in ACTIVE_OK:
+            busy.append(f"{job.get('id')} ({job.get('stage')})")
+    return busy
+
+
+def plan_update(src, project, old, new, adopt=False):
+    """Yield (path, action, data, executable). action: add, update, merge, delete,
+    conflict, keep, skip, same."""
+    old_m, new_m = src.manifest(old), src.manifest(new)
+    if not new_m:
+        die(f"the fork at {new[:7]} has no factory/MANIFEST")
+    if not old_m:  # installed from a version older than the manifest: same paths, where they existed
+        old_m = {p: m for p, m in new_m.items() if src.show(old, p) is not None}
+    for path in list(dict.fromkeys([*new_m, *old_m])):
+        mode = new_m.get(path) or old_m.get(path)
+        target = project / path
+        local = target.read_bytes() if target.exists() else None
+        base = src.show(old, path) if path in old_m else None
+        theirs = src.show(new, path) if path in new_m else None
+        execu = src.mode(new, path) == "100755" if theirs is not None else False
+        if mode == "seed":
+            yield (path, "add", theirs, execu) if local is None and theirs is not None else (path, "keep", None, False)
+        elif theirs is None:  # the fork dropped it
+            if local is None:
+                continue
+            if base is not None and local == base:
+                yield path, "delete", None, False
+            else:
+                yield path, "keep", None, False
+        elif local is None:
+            # A file the installed version had is gone: the project deleted it, so leave it out.
+            # When adopting a hand-copied install, it was more likely never copied: add it.
+            yield (path, "add", theirs, execu) if base is None or adopt else (path, "skip", None, False)
+        elif local == theirs:
+            yield path, "same", None, execu
+        elif mode == "config":
+            try:
+                merged = merge_config(json.loads(base) if base else None, json.loads(local), json.loads(theirs))
+            except ValueError:
+                yield path, "conflict", theirs, False
+                continue
+            if merged == json.loads(local):
+                yield path, "keep", None, False
+            else:
+                yield path, "merge", dump_config(merged), False
+        elif base is not None and local == base:
+            yield path, "update", theirs, execu
+        elif base is not None and theirs == base:
+            yield path, "keep", None, execu
+        elif base is None:
+            yield path, "conflict", theirs, execu
+        else:
+            merged, clean = merge_file(local, base, theirs)
+            yield path, "merge" if clean else "conflict", merged, execu
+
+
+LABEL = {"add": "added", "update": "updated", "merge": "merged with your edits", "delete": "removed (the fork dropped it)",
+         "conflict": "CONFLICT", "keep": "kept your version", "skip": "skipped (you deleted it)"}
+
+
+def staged(target):
+    """Where a file's new version waits until everything is written."""
+    return target.with_name(target.name + ".factory-new")
+
+
+def write(files):
+    """[(target, data, executable)]: write all of them beside their targets, then move each into
+    place in one step. Stopped while writing, nothing has changed; stopped while moving, no file
+    is half written and shared code is already there for the commands after it."""
+    files = [(t.resolve(), data, execu) for t, data, execu in files]
+    for target, data, execu in files:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        new = staged(target)
+        new.write_bytes(data)
+        mode = target.stat().st_mode if target.exists() else new.stat().st_mode
+        new.chmod((mode | 0o111 if execu else mode) & 0o7777)
+    for target, _, _ in files:
+        os.replace(staged(target), target)
+
+
+def apply(project, plan, dry):
+    changed, conflicts, files, dropped = 0, 0, [], []
+    for path, action, data, execu in plan:
+        target = project / path
+        if action == "same":
+            if execu and not dry and not os.access(target, os.X_OK):
+                target.chmod(target.stat().st_mode | 0o111)
+            continue
+        note = LABEL[action]
+        if action == "conflict":
+            side = target.with_name(target.name + ".factory-merge")
+            note += f": resolve {side.relative_to(project)} and copy it over {path}"
+            conflicts += 1
+            if not dry:
+                side.write_bytes(data)
+        elif action in {"add", "update", "merge"}:
+            changed += 1
+            files.append((target, data, execu))
+        elif action == "delete":
+            changed += 1
+            dropped.append(target)
+        if not (action == "keep" and path == "factory/checks.sh"):
+            print(f"  {path}: {note}")
+    if not dry:
+        write(files)
+        for target in dropped:
+            target.unlink(missing_ok=True)
+    return changed, conflicts
+
+
+def list_on_main_board(project):
+    """Add the project to the main board's list (factory/bin/board). Best effort."""
+    board = project / "factory" / "bin" / "board"
+    if board.exists():
+        res = run(sys.executable, str(board), "add", "--quiet", str(project), check=False)
+        if res.returncode == 0:
+            print("listed on the main board (factory/bin/board)")
+
+
+def read_source(project):
+    f = project / SOURCE_FILE
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def write_source(project, src, commit, ref):
+    rec = {"repo": src.repo_name(), "clone": str(src.path), "ref": ref, "commit": commit,
+           "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    (project / SOURCE_FILE).write_text(json.dumps(rec, indent=2) + "\n")
+
+
+def open_source(args, rec):
+    path = args.get("--from") or (rec and rec.get("clone"))
+    if path and Path(path).expanduser().exists():
+        src = Source(path)
+    else:
+        src = Source(cache_clone((rec or {}).get("repo") or DEFAULT_REPO))
+    if not args.get("--no-fetch"):
+        run("git", "-C", src.path, "fetch", "-q", "origin", check=False)
+    return src
+
+
+# ---- Commands --------------------------------------------------------------
+
+
+def cmd_install(args):
+    if not args.get("--from"):
+        die("--install needs --from <your clone of the fork>")
+    top = run("git", "rev-parse", "--show-toplevel", check=False)
+    if top.returncode:
+        die("run this from inside the project's git checkout")
+    project = Path(top.stdout.decode().strip())
+    src = Source(args["--from"])
+    if src.path == project:
+        die("that's the fork itself; run this from the project you want the factory in")
+    commit = src.rev(args.get("--ref") or "HEAD")
+    manifest = src.manifest(commit)
+    if args.get("--adopt"):
+        return cmd_adopt(args, project, src, commit, manifest)
+    clashes = [p for p, m in manifest.items()
+               if (project / p).exists() and (project / p).read_bytes() != src.show(commit, p)]
+    if clashes and not args.get("--force"):
+        die("these files already exist and differ from the fork. To keep this project's edits, rerun with "
+            "--adopt (add --check to preview); --force overwrites them:\n  "
+            + "\n  ".join(clashes))
+    files = []
+    for path in manifest:
+        data = src.show(commit, path)
+        if data is None:
+            die(f"the manifest lists {path}, but the fork has no such file")
+        files.append((project / path, data, src.mode(commit, path) == "100755"))
+        print(f"  {path}")
+    write(files)
+    write_source(project, src, commit, "origin/main")
+    list_on_main_board(project)
+    print(f"installed the factory from {src.repo_name()} at {commit[:7]} into {project}")
+
+
+def blob_id(data):
+    import hashlib
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def find_base(src, project, commit, paths):
+    """The fork commit (at or before `commit`) whose files match the project's best.
+    Returns (commit, matches, compared)."""
+    local = {p: blob_id((project / p).read_bytes()) for p in paths if (project / p).is_file()}
+    if not local:
+        return None, 0, 0
+    best = (None, -1)
+    history = run("git", "-C", src.path, "rev-list", "--first-parent", commit).stdout.decode().split()
+    for c in history:  # newest first, so ties go to the newer version
+        out = run("git", "-C", src.path, "ls-tree", "-r", c, "--", *local).stdout.decode()
+        blobs = {line.split("\t", 1)[1]: line.split()[2] for line in out.splitlines()}
+        score = sum(blobs.get(p) == h for p, h in local.items())
+        if score > best[1]:
+            best = (c, score)
+    if best[1] == 0:  # every file was edited: assume the oldest version (the upstream import)
+        best = (history[-1], 0)
+    return best[0], best[1], len(local)
+
+
+def cmd_adopt(args, project, src, commit, manifest):
+    dry = bool(args.get("--check"))
+    if read_source(project):
+        die(f"this project already has {SOURCE_FILE}; run factory/bin/update instead")
+    if args.get("--base"):
+        base, score, total = src.rev(args["--base"]), None, None
+    else:
+        base, score, total = find_base(src, project, commit, list(manifest))
+        if base is None:
+            die("no factory files here to adopt; run --install without --adopt")
+    subject = run("git", "-C", src.path, "log", "-1", "--format=%h %s", base).stdout.decode().strip()
+    print(f"old install looks like: {subject}"
+          + (f" ({score} of {total} files match it exactly)" if score is not None else ""))
+    busy = jobs_in_progress(project)
+    if busy and not dry and not args.get("--force"):
+        die("jobs are in progress; finish them first or rerun with --force:\n  " + "\n  ".join(busy))
+    print(f"{'would update' if dry else 'updating'} {base[:7]} → {commit[:7]}, keeping this project's edits")
+    changed, conflicts = apply(project, plan_update(src, project, base, commit, adopt=True), dry)
+    if dry:
+        print(f"{changed} file(s) would change, {conflicts} conflict(s). Rerun without --check to apply.")
+        return
+    write_source(project, src, commit, "origin/main")
+    list_on_main_board(project)
+    print(f"done: {changed} file(s) changed, {conflicts} conflict(s). Review with `git diff`, "
+          "run factory/bin/agent doctor and factory/checks.sh, then commit.")
+    if conflicts:
+        sys.exit(4)
+
+
+def cmd_update(args, dry):
+    project = Path(__file__).resolve().parents[2]
+    rec = read_source(project)
+    if not rec:
+        die(f"no {SOURCE_FILE}: this project wasn't installed with `update --install`. "
+            "Run it once with --install --adopt --from <clone> to adopt the current files.")
+    busy = jobs_in_progress(project)
+    if busy and not dry and not args.get("--force"):
+        die("jobs are in progress; finish them first or rerun with --force:\n  " + "\n  ".join(busy))
+    src = open_source(args, rec)
+    ref = args.get("--ref") or rec.get("ref") or "origin/main"
+    old, new = rec["commit"], src.rev(ref)
+    if run("git", "-C", src.path, "cat-file", "-e", f"{old}^{{commit}}", check=False).returncode:
+        die(f"the fork's clone doesn't have the installed commit {old[:7]}; fetch it or pass --from")
+    if old == new:
+        print(f"up to date with {rec.get('repo')} {ref} ({new[:7]})")
+        return
+    behind = run("git", "-C", src.path, "rev-list", "--count", f"{old}..{new}").stdout.decode().strip()
+    print(f"{'would update' if dry else 'updating'} {old[:7]} → {new[:7]} ({behind} commits from {rec.get('repo')} {ref})")
+    log = run("git", "-C", src.path, "log", "--format=  · %s", f"{old}..{new}", "--", ".").stdout.decode()
+    print(log.rstrip())
+    changed, conflicts = apply(project, plan_update(src, project, old, new), dry)
+    if dry:
+        print(f"{changed} file(s) would change, {conflicts} conflict(s). Run factory/bin/update to apply.")
+        return
+    write_source(project, src, new, ref)
+    list_on_main_board(project)
+    print(f"done: {changed} file(s) changed, {conflicts} conflict(s). Review with `git diff`, "
+          "run factory/bin/agent doctor and factory/checks.sh, then commit.")
+    if conflicts:
+        sys.exit(4)
+
+
+def modified(src, project, rec):
+    for path, mode in src.manifest(rec["commit"]).items():
+        target = project / path
+        base = src.show(rec["commit"], path)
+        if target.exists() and base is not None and target.read_bytes() != base:
+            yield path, mode, base, target
+
+
+def cmd_status(args):
+    project = Path(__file__).resolve().parents[2]
+    rec = read_source(project)
+    if not rec:
+        die(f"no {SOURCE_FILE}; this project wasn't installed with `update --install`")
+    src = open_source(args, rec)
+    new = src.rev(args.get("--ref") or rec.get("ref") or "origin/main")
+    behind = run("git", "-C", src.path, "rev-list", "--count", f"{rec['commit']}..{new}").stdout.decode().strip()
+    print(f"installed: {rec.get('repo')} {rec['commit'][:7]} ({rec.get('updated_at')})")
+    print(f"latest:    {new[:7]} ({behind} commits behind)" if behind != "0" else f"latest:    {new[:7]} (up to date)")
+    edits = [f"{p}" + (" (yours to fill in)" if m == "seed" else "") for p, m, _, _ in modified(src, project, rec)]
+    print("edited here: " + (", ".join(edits) if edits else "none"))
+    left = sorted(str(p.relative_to(project)) for p in project.glob("**/*.factory-merge") if ".git" not in p.parts)
+    if left:
+        print("unresolved merges: " + ", ".join(left))
+    busy = jobs_in_progress(project)
+    print("jobs in progress: " + (", ".join(busy) if busy else "none"))
+
+
+def cmd_diff(args):
+    import difflib
+    project = Path(__file__).resolve().parents[2]
+    rec = read_source(project)
+    if not rec:
+        die(f"no {SOURCE_FILE}")
+    src = open_source({**args, "--no-fetch": True}, rec)
+    for path, mode, base, target in modified(src, project, rec):
+        if mode == "seed":
+            continue
+        a = base.decode(errors="replace").splitlines(keepends=True)
+        b = target.read_text(errors="replace").splitlines(keepends=True)
+        sys.stdout.writelines(difflib.unified_diff(a, b, f"a/{path}", f"b/{path}"))
+
+
+def main(argv):
+    flags = {"--install", "--adopt", "--check", "--status", "--diff", "--no-fetch", "--force"}
+    valued = {"--from", "--ref", "--base"}
+    args, argv = {}, list(argv)
+    while argv:
+        a = argv.pop(0)
+        if a in {"-h", "--help"}:
+            print(__doc__.strip())
+            return
+        if a in flags:
+            args[a] = True
+        elif a in valued and argv:
+            args[a] = argv.pop(0)
+        else:
+            die(f"bad argument {a}\n\n{__doc__.strip()}")
+    if args.get("--install"):
+        cmd_install(args)
+    elif args.get("--status"):
+        cmd_status(args)
+    elif args.get("--diff"):
+        cmd_diff(args)
+    else:
+        cmd_update(args, dry=bool(args.get("--check")))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

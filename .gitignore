@@ -6,3 +6,6 @@ audit.jsonl
 *.pem
 release/
 .claude/worktrees/
+
+/factory/jobs/
+/.worktrees/
