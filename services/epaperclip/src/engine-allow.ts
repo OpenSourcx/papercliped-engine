@@ -50,6 +50,8 @@ export const ENGINE_ALLOWED: readonly string[] = [
   "/api/goals/{id}",
   "/api/companies/{companyId}/projects",
   "/api/projects/{id}",
+  "/api/projects/{id}/access-members",
+  "/api/projects/{id}/access-members/{memberId}",
   "/api/companies/{companyId}/approvals",
   "/api/approvals/{id}/approve",
   "/api/approvals/{id}/reject",
