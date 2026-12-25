@@ -1,5 +1,5 @@
 import type { Capabilities } from "./protocol.ts";
-import { workerLimits } from "./resources.ts";
+import { codingProfile, workerLimits } from "./resources.ts";
 
 /**
  * A small, honest model catalogue for worker setup. Sizes are the Ollama download size and the
@@ -68,7 +68,9 @@ export function recommendModels(caps: Pick<Capabilities, "memMb" | "gpu" | "stor
 /** The model we would pull first: the largest GPU fit, otherwise the largest CPU fit, otherwise the smallest. */
 export function bestModel(caps: Pick<Capabilities, "memMb" | "gpu" | "storage" | "arch" | "memory">): ModelRecommendation {
   const all = recommendModels(caps, { limit: MODEL_CATALOG.length });
-  const coder = all.find((r) => r.fit !== "too_big" && r.spec.tags.includes("code"));
+  // A coding model also has to pass the worker's admission budget, which counts RAM even when a GPU holds the model.
+  const ramMb = usableMemory(caps).ramGb * 1024;
+  const coder = all.find((r) => r.fit !== "too_big" && r.spec.tags.includes("code") && (codingProfile(r.spec.id)?.memoryMb ?? 0) <= ramMb);
   if (coder) return coder;
   const gpu = all.find((r) => r.fit === "gpu");
   const cpu = all.find((r) => r.fit === "cpu");

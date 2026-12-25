@@ -24,6 +24,26 @@ export function parseVmStat(text: string): number | null {
   return page && Number.isFinite(available) ? Math.floor((available * page) / 1048576) : null;
 }
 
+/** The tightest cgroup v2 memory limit on this process or any parent group, and what is left under it. Node reads only its own group. */
+export function cgroupMemory(self: string, read: (file: string) => string = (f) => readFileSync(f, "utf8")) {
+  let path = /^0::(\/.*)$/m.exec(self)?.[1];
+  let totalMb = Infinity;
+  let availableMb = Infinity;
+  while (path && path !== "/") {
+    try {
+      const max = Number(read(`/sys/fs/cgroup${path}/memory.max`));
+      if (Number.isFinite(max)) {
+        const used = Number(read(`/sys/fs/cgroup${path}/memory.current`));
+        const cache = Number(/^inactive_file (\d+)$/m.exec(read(`/sys/fs/cgroup${path}/memory.stat`))?.[1] ?? 0);
+        totalMb = Math.min(totalMb, Math.floor(max / 1048576));
+        availableMb = Math.min(availableMb, Math.max(0, Math.floor((max - used + cache) / 1048576)));
+      }
+    } catch { /* no limit readable at this level */ }
+    path = path.slice(0, path.lastIndexOf("/"));
+  }
+  return { totalMb, availableMb };
+}
+
 /** Also respect a container's physical-memory limit; swap limits are not RAM. */
 export function memorySnapshot() {
   let snapshot = { totalMb: Math.floor(totalmem() / 1048576), availableMb: null as number | null, swapTotalMb: 0, swapUsedMb: 0 };
@@ -32,7 +52,11 @@ export function memorySnapshot() {
       const m = parseMeminfo(readFileSync("/proc/meminfo", "utf8"));
       snapshot = { ...m, totalMb: m.totalMb ?? snapshot.totalMb };
     } catch { /* missing telemetry remains unknown, never total memory */ }
-    // Node reports effective cgroup v1/v2 limits, including nested containers.
+    try {
+      const group = cgroupMemory(readFileSync("/proc/self/cgroup", "utf8"));
+      snapshot.totalMb = Math.min(snapshot.totalMb, group.totalMb);
+      if (snapshot.availableMb !== null) snapshot.availableMb = Math.min(snapshot.availableMb, group.availableMb);
+    } catch { /* no cgroups */ }
     const constrained = process.constrainedMemory?.();
     const available = process.availableMemory?.();
     if (constrained && constrained > 0 && constrained < snapshot.totalMb * 1048576) {

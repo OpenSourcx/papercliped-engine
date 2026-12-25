@@ -16,7 +16,7 @@ export interface WorkerConfig {
   prefer: string | null;
   /** Ollama (or compatible) URL on this node; empty means detect. */
   ollamaUrl: string;
-  inference: { gatePort: number; slots: number; maxContext: number | null };
+  inference: { gatePort: number; slots: number; /** null: chosen from the GPU memory (contextLimit). */ maxContext: number | null };
   revoked: boolean;
   /** Who executes setup steps after pairing: Pin through the helper, or the person with Pin's guidance. */
   setupMode: "pin" | "self" | null;
@@ -28,7 +28,7 @@ export const DEFAULT_DIR = defaultDirs().data;
 
 export const defaults = (dir: string): WorkerConfig => ({
   version: 1, hostKey: null, endpoints: [], workerId: null, name: "", workspaceRoot: process.env.EPW_WORKSPACES || defaultDirs().workspaces, prefer: null, ollamaUrl: "",
-  inference: { gatePort: 11435, slots: 1, maxContext: 4096 }, revoked: false, setupMode: null, pairing: null,
+  inference: { gatePort: 11435, slots: 1, maxContext: null }, revoked: false, setupMode: null, pairing: null,
 });
 
 function writeAtomic(file: string, text: string, mode: number) {

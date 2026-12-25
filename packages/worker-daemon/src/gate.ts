@@ -53,7 +53,7 @@ export class Gate {
       const fail = (status: number, error: string) => { if (!res.destroyed && !res.headersSent) res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error })); };
       void (async () => {
         const path = (req.url ?? "").split("?")[0]!;
-        if (path === "/epaperclip/health") return void res.end(JSON.stringify({ gate: true, maxContext, ...this.stats() }));
+        if (path === "/epaperclip/health") return void res.end(JSON.stringify({ gate: true, upstream, maxContext, ...this.stats() }));
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of req) {
@@ -70,10 +70,11 @@ export class Gate {
           if (!data || typeof data !== "object" || Array.isArray(data)) return fail(400, "expected an object");
           model = typeof data.model === "string" ? data.model : "";
           const profile = codingProfile(model);
-          if (maxContext && /^\/api\/(generate|chat)$/.test(path)) {
+          const cap = Math.min(maxContext ?? Infinity, profile?.maxContext ?? Infinity);
+          if (Number.isFinite(cap) && /^\/api\/(generate|chat)$/.test(path)) {
             const asked = data.options?.num_ctx;
             if (asked !== undefined && (!Number.isSafeInteger(asked) || asked < 1)) return fail(400, "num_ctx must be a positive integer");
-            data.options = { ...data.options, num_ctx: Math.min(asked ?? maxContext, maxContext, profile?.maxContext ?? Infinity) };
+            data.options = { ...data.options, num_ctx: Math.min(asked ?? cap, cap) };
             body = Buffer.from(JSON.stringify(data));
           }
         }

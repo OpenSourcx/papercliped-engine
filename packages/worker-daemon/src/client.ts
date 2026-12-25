@@ -5,9 +5,9 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { inferenceEnvironment } from "./environment.ts";
-import { codingProfile, workerLimits } from "@papercliped-engine/worker-fabric";
+import { codingProfile, contextLimit, workerLimits } from "@papercliped-engine/worker-fabric";
 import { memorySnapshot } from "./memory.ts";
-import { detectCapabilities, tailscaleIp, vitals, runningModels } from "./caps.ts";
+import { detectCapabilities, modelsChanged, tailscaleIp, vitals, runningModels } from "./caps.ts";
 import { hasCommand, ollamaInstall } from "./platform.ts";
 import { WorkerFiles, type WorkerConfig } from "./config.ts";
 import { Gate } from "./gate.ts";
@@ -118,7 +118,7 @@ export class WorkerClient {
     this.caps = caps;
     if (!caps.inference) return;
     this.gate = new Gate(c.inference.slots);
-    const srv = this.gate.server(caps.inference.url, c.inference.maxContext ?? 4096, (model) => {
+    const srv = this.gate.server(caps.inference.url, contextLimit(c.inference.maxContext, caps.gpu), (model) => {
       const profile = codingProfile(model);
       if (profile && caps.memMb - workerLimits(caps).reserveMemoryMb < profile.memoryMb) return "This coding model exceeds the worker's physical-memory budget. Use a smaller model or a cloud endpoint.";
       const available = memorySnapshot().availableMb;
@@ -127,7 +127,7 @@ export class WorkerClient {
     });
     await new Promise<void>((res, rej) => { srv.once("error", rej); srv.listen(c.inference.gatePort, "127.0.0.1", () => res()); });
     this.gateServer = srv;
-    this.gateConfig = JSON.stringify([caps.inference.url, c.inference.slots, c.inference.maxContext ?? 4096]);
+    this.gateConfig = JSON.stringify([caps.inference.url, c.inference.slots, contextLimit(c.inference.maxContext, caps.gpu)]);
     this.log(`inference gate on 127.0.0.1:${c.inference.gatePort} -> ${caps.inference.url} (${c.inference.slots} at a time)`);
   }
 
@@ -241,7 +241,7 @@ export class WorkerClient {
   private async announce(c: WorkerConfig) {
     const caps = await this.detect(c);
     if (!this.gateServer && caps.inference) await this.startGate().catch((e) => this.log(`inference unavailable: ${(e as Error).message}`));
-    if (!this.gateServer || JSON.stringify([caps.inference?.url, c.inference.slots, c.inference.maxContext ?? 4096]) !== this.gateConfig) caps.inference = null;
+    if (!this.gateServer || JSON.stringify([caps.inference?.url, c.inference.slots, contextLimit(c.inference.maxContext, caps.gpu)]) !== this.gateConfig) caps.inference = null;
     this.caps = caps;
     this.send?.({ ev: "caps", caps, version: this.o.version ?? VERSION });
     this.beat();
@@ -253,11 +253,20 @@ export class WorkerClient {
     if (this.beating) return;
     this.beating = true;
     const send = this.send;
+    const read = this.o.vitals ?? vitals;
+    let changed = false;
     try {
+      const before = read().freeMemMb;
       const loadedModels = await runningModels(this.caps);
+      const now = read();
+      // A model that loads or unloads between these reads must not count twice: as resident and as free memory.
+      const freeMemMb = before === null || now.freeMemMb === null ? null : Math.min(before, now.freeMemMb);
+      changed = await modelsChanged(this.caps);
       const g = this.gate?.stats();
-      if (send === this.send) send?.({ ev: "hb", hb: { at: Date.now(), ...(this.o.vitals ?? vitals)(), loadedModels, running: this.runner.count(), inferenceRunning: g?.running ?? 0, inferenceQueued: g?.queued ?? 0 } });
+      if (send === this.send) send?.({ ev: "hb", hb: { at: Date.now(), ...now, freeMemMb, loadedModels, running: this.runner.count(), inferenceRunning: g?.running ?? 0, inferenceQueued: g?.queued ?? 0 } });
     } finally { this.beating = false; }
+    // A coding check belongs to one model digest: report again so the host stops trusting the old one.
+    if (changed && send && send === this.send) await this.announce(this.o.files.config());
   }
 
   private async handle(m: { id: string; op: string; args: Json }, c: WorkerConfig) {

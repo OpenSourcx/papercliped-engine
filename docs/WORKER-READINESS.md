@@ -42,7 +42,7 @@ An execution environment can specify `requirements.memoryMb`, tools, architectur
 | Shell slots | Newly adopted nodes with at most 8192 MiB default to one lease. Larger nodes use a bounded CPU/RAM-derived default. Existing operator slot settings are preserved; set Orion's existing worker to one slot in the console. |
 | Per-job RAM | At least 512 MiB, or the greater explicit budget, legacy `minFreeMemMb`, or known local-model floor. Increase it for builds. |
 | System headroom | At least 1024 MiB or 20% of physical memory, whichever is larger. |
-| Live telemetry | Linux `MemAvailable`, limited by Node's detected cgroup memory allowance. Missing or stale readings refuse new placement. Swap usage is reported separately. |
+| Live telemetry | Linux `MemAvailable`, limited by the tightest cgroup memory allowance, parent groups included. On macOS: free, speculative and inactive pages. Missing or stale readings refuse new placement. Swap usage is reported separately. |
 | Warm model | A matching `/api/ps` digest and context credits RAM already occupied by that model. Dedicated VRAM is excluded from RAM credit; unified RAM is counted once. |
 | Inference slots | One by default, shared by native Ollama, Aider and local OpenAI-compatible requests. At most 32 waiting inference requests; a full queue returns 429. |
 
@@ -54,7 +54,7 @@ These estimates intentionally err toward refusing another job; they are not cgro
 
 Commands receive `OLLAMA_HOST` and Aider's `OLLAMA_API_BASE` pointing at the same loopback gate. Job-provided environment values cannot override those injected addresses. `EPAPERCLIP_OPENAI_BASE_URL` exposes the gate's `/v1` address for an explicitly configured local OpenAI-compatible client. Cloud `OPENAI_BASE_URL` values are preserved. A general-purpose development shell can still deliberately contact another address; this is routing protection against accidental bypass, not a network sandbox.
 
-The gate supports native generation/chat/embeddings and OpenAI-compatible chat/completions/embeddings/responses through one queue. Native chat/generation context is clamped to the configured cap and known coding profile. Ollama's OpenAI compatibility does not provide a per-request context-window control: configure and verify a bounded Ollama model alias before using that route for a memory-sensitive workload. Do not infer context enforcement from `max_tokens`. The Aider qualification uses the native Ollama route.
+The gate supports native generation/chat/embeddings and OpenAI-compatible chat/completions/embeddings/responses through one queue. Native chat/generation context is clamped to the configured cap and known coding profile. With no `maxContext` configured the cap follows Ollama's own rule: 4096 with less than 24 GB of GPU memory, and no cap above that, where Ollama picks its larger default. Ollama's OpenAI compatibility does not provide a per-request context-window control: configure and verify a bounded Ollama model alias before using that route for a memory-sensitive workload. Do not infer context enforcement from `max_tokens`. The Aider qualification uses the native Ollama route.
 
 References: [Ollama running models](https://docs.ollama.com/api/ps), [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility).
 

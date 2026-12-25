@@ -38,6 +38,10 @@ describe("worker model recommendations", () => {
     expect(bestModel(caps()).fit).not.toBe("too_big");
     expect(bestModel(caps({ gpu: { present: true, kind: "nvidia", vramMb: 8192 } })).fit).toBe("gpu");
   });
+  it("does not pull a coding model the worker would then refuse", () => {
+    const c = caps({ memMb: 7475, memory: { availableMb: 5530, swapTotalMb: 0, swapUsedMb: 0 }, gpu: { present: true, kind: "nvidia", vramMb: 8192 } });
+    expect(bestModel(c).spec.id).toBe("qwen2.5-coder:3b");
+  });
   it("counts shared memory once and recommends 3B, not 7B, on idle Orion", () => {
     const orion = caps({ memMb: 7475, memory: { availableMb: 5530, swapTotalMb: 4096, swapUsedMb: 124 }, gpu: { present: true, kind: "jetson", vramMb: 4485 } });
     expect(bestModel(orion).spec.id).toBe("qwen2.5-coder:3b");

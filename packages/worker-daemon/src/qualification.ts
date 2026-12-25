@@ -42,8 +42,8 @@ export async function qualifyCoding(o: { dir: string; caps: Capabilities; model:
   const base = env.OLLAMA_API_BASE!;
   // Must reach the running daemon's gate, never fall back to a raw listener.
   const health = await (o.fetchFn ?? fetch)(`${base}/epaperclip/health`, { signal: AbortSignal.timeout(3000) });
-  const status = await health.json() as { gate?: boolean; maxContext?: number | null; running?: number; queued?: number };
-  if (!health.ok || status.gate !== true || status.maxContext !== c.inference?.maxContext) throw new Error("The worker inference gate is unavailable or its context differs. Restart the worker service before qualifying.");
+  const status = await health.json() as { gate?: boolean; upstream?: string; maxContext?: number | null; running?: number; queued?: number };
+  if (!health.ok || status.gate !== true || (status.maxContext ?? null) !== (c.inference?.maxContext ?? null) || status.upstream !== c.inference?.url) throw new Error("The worker inference gate is unavailable, or its context or model endpoint differs. Restart the worker service before qualifying.");
   if (status.running || status.queued) throw new Error("Drain the worker and wait for its inference queue to empty before qualifying.");
   const dir = mkdtempSync(join(tmpdir(), "epw-qualify-"));
   const run = o.execute ?? exec;
@@ -58,9 +58,10 @@ export async function qualifyCoding(o: { dir: string; caps: Capabilities; model:
     const intact = readFileSync(join(dir, "test_slug.py"), "utf8") === TEST;
     // Restore the authoritative test before running it even when the model changed it.
     writeFileSync(join(dir, "test_slug.py"), TEST);
-    const t = await run("python3", ["-I", "-c", "import sys,unittest; sys.path.insert(0,'.'); r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('.', 'test_slug.py')); sys.exit(not r.wasSuccessful())"], dir, env);
+    const t = await run("python3", ["-I", "-c", "import sys,unittest; sys.path.insert(0,'.'); r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('.', 'test_slug.py')); sys.exit(not r.wasSuccessful())"], dir, { PATH: env.PATH, PYTHONDONTWRITEBYTECODE: "1" });
     output += `\n${t.output}${intact ? "" : "\nFAIL: qualification tests were modified"}`;
-    passed = a.ok && intact && t.ok;
+    // Generated code that exits early can end Python with success, so the tests must also report that they ran.
+    passed = a.ok && intact && t.ok && /^Ran 2 tests\b[\s\S]*^OK\s*$/m.test(t.output);
   } catch (e) { output += `\n${(e as Error).message}`; }
   finally { rmSync(dir, { recursive: true, force: true }); }
   const report: CodingQualification = { suite: "slug-v1", model: o.model, digest: model.digest, aiderVersion: c.tools.aider, executedAs: `${c.execution.uid}:${c.execution.user}`, maxContext, passed, testedAt: Date.now() };

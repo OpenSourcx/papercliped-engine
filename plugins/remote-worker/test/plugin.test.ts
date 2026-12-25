@@ -37,6 +37,7 @@ describe("config", () => {
     expect(c.requirements).toEqual({ memoryMb: 4096, minFreeMemMb: 1024 });
     expect(checkConfig(c).errors).toEqual([]);
     expect(checkConfig(parseConfig({ controlToken: "x", requirements: { memoryMb: -1 } })).errors).toContain("memoryMb must be a positive integer in MiB.");
+    expect(checkConfig(parseConfig({ controlToken: "x", requirements: { memoryMb: "4096" } })).errors).toContain("memoryMb must be a positive integer in MiB.");
   });
 });
 

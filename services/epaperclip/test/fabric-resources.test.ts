@@ -79,6 +79,61 @@ describe("worker resource admission", () => {
     spy.mockRestore();
     await h.hub.acquire("co", request("b"));
   });
+  it("keeps a workspace closed until the commands of its last lease have stopped", async () => {
+    const { h } = await setup(16384, 100_000);
+    const again = { ...request("a"), workspaceKey: "t", reuse: true };
+    await h.hub.acquire("co", again);
+    const call = h.hub.call.bind(h.hub);
+    const spy = vi.spyOn(h.hub, "call").mockImplementation((async (...a: Parameters<typeof call>) => { if (a[1] === "cancel") throw new Error("busy"); return call(...a); }) as typeof call);
+    await expect(h.hub.acquire("co", { ...again, runId: "a2" })).rejects.toMatchObject({ code: "no_capacity" });
+    spy.mockRestore();
+    await h.hub.release("co", h.hub.leases()[0]!.id);
+    await h.hub.acquire("co", { ...again, runId: "a3" });
+  });
+  it("finishes a pending destroy when the lease is released afterwards", async () => {
+    const { h } = await setup(16384, 100_000);
+    const lease = await h.hub.acquire("co", request("a"));
+    const spy = vi.spyOn(h.hub, "call").mockImplementationOnce(async () => { throw new Error("busy"); });
+    await h.hub.destroy("co", lease.id);
+    expect(h.hub.leases()).toHaveLength(1);
+    await h.hub.release("co", lease.id);
+    expect(h.hub.leases()).toHaveLength(0);
+    expect(spy.mock.calls.map((c) => c[1])).toEqual(["cancel", "cancel", "ws.remove"]);
+    spy.mockRestore();
+  });
+  it("does not bring back a lease destroyed while it was resuming", async () => {
+    const { h } = await setup(16384, 100_000);
+    const lease = await h.hub.acquire("co", request("a"));
+    await h.hub.release("co", lease.id);
+    let fail = (_: Error) => {};
+    const spy = vi.spyOn(h.hub, "call").mockImplementationOnce((() => new Promise((_, no) => { fail = no; })) as typeof h.hub.call).mockImplementationOnce(async () => { throw new Error("gone"); });
+    const resuming = h.hub.resume("co", lease.id);
+    await h.hub.destroy("co", lease.id);
+    fail(new Error("gone"));
+    await expect(resuming).rejects.toThrow(/gone/);
+    expect(h.hub.leases()[0]!.state).toBe("destroyed");
+    spy.mockRestore();
+  });
+  it("tells the provider to move on when the worker is draining", async () => {
+    const { h, id } = await setup();
+    const lease = await h.hub.acquire("co", request("a"));
+    await h.hub.release("co", lease.id);
+    h.hub.updateWorker("tester", id, { drain: true });
+    await expect(h.hub.resume("co", lease.id)).rejects.toMatchObject({ status: 410 });
+  });
+  it("charges an inference lease from before stored reservations its real minimum", async () => {
+    const { h } = await setup();
+    const lease = await h.hub.acquire("co", request("a"));
+    const stored = h.state.getSetting<any>("fabric");
+    Object.assign(stored.leases[lease.id], { memoryMb: undefined, requirements: undefined, needsInference: true });
+    h.state.setSetting("fabric", stored);
+    expect(h.hub.workers()[0]!.usage.reservedMemoryMb).toBe(2048);
+  });
+  it("refuses a memory budget of the wrong type through the control API", async () => {
+    const { h } = await setup();
+    const r = await control(h, h.hub.issueControlToken("co"), "/control/v1/leases", { ...request("a"), requirements: { memoryMb: "9000" } });
+    expect(r.status).toBe(400);
+  });
   it("does not treat streamed output as fresh memory telemetry", async () => {
     let now = 1_000_000;
     const { h } = await setup(16384, 100_000, () => now);

@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { LIMITS, ServerHandshake, fingerprint, generateIdentity, select, sha256hex, verificationString, newPairingSecret, encodePairing, recommendModels, usableMemory, type Candidate, type Capabilities, type Heartbeat, type Identity, type Requirements, type Transport, endpointsFor, type SchedRequest } from "@papercliped-engine/worker-fabric";
 import type { StateStore } from "../state.ts";
 import { HttpError } from "../http.ts";
-import { DEFAULT_JOB_MEMORY_MB, reservationMb, requirementErrors, workerLimits } from "@papercliped-engine/worker-fabric";
+import { reservationMb, requirementErrors, workerLimits } from "@papercliped-engine/worker-fabric";
 
 /**
  * The Worker Fabric hub: the durable registry of adopted workers and everything the host decides about them. It owns
@@ -34,6 +34,9 @@ export interface WorkerRec {
   cleanup: string[];
 }
 interface PairingRec { id: string; name: string; hash: string; createdAt: number; expiresAt: number; companies: string[] | null; by: string; state?: "used" | "cancelled"; endedAt?: number; workerId?: string }
+/** What a lease reserves. Leases from before reservations were stored are charged by the same rule as new ones. */
+const leaseMemoryMb = (l: LeaseRec) => l.memoryMb ?? reservationMb({ companyId: l.companyId, requirements: l.requirements, needsInference: l.needsInference });
+
 export interface LeaseRec {
   id: string;
   workerId: string;
@@ -189,7 +192,7 @@ export class FabricHub {
       shellSlots: w.shellSlots, inferenceSlots: w.inferenceSlots, shellLeases: mine.length, inferenceLeases: mine.filter((l) => l.needsInference).length,
       freeMemMb: hb && this.now() - hb.at < this.hbMs * 3 ? hb.freeMemMb : null,
       loadedModels: hb?.loadedModels,
-      reservedMemoryMb: mine.reduce((sum, l) => sum + (l.memoryMb ?? DEFAULT_JOB_MEMORY_MB), 0), capabilities: w.capabilities,
+      reservedMemoryMb: mine.reduce((sum, l) => sum + (leaseMemoryMb(l)), 0), capabilities: w.capabilities,
     };
   }
   online(workerId: string): boolean {
@@ -202,7 +205,7 @@ export class FabricHub {
     return {
       id: w.id, name: w.name, state: w.state, online: this.online(w.id), draining: w.draining, disabled: w.disabled, fingerprint: w.fingerprint, version: w.version,
       lastSeen: c ? this.now() : w.lastSeen, connectedSince: c ? c.connectedAt : null, transport: w.transport, companies: w.companies, shellSlots: w.shellSlots, inferenceSlots: w.inferenceSlots,
-      usage: { shellLeases: leases.length, reservedMemoryMb: leases.reduce((n, l) => n + (l.memoryMb ?? DEFAULT_JOB_MEMORY_MB), 0), inferenceRunning: c?.hb?.inferenceRunning ?? 0, inferenceQueued: c?.hb?.inferenceQueued ?? 0, loadAvg: c?.hb?.loadAvg ?? null, freeMemMb: c?.hb?.freeMemMb ?? null, swapUsedMb: c?.hb?.swapUsedMb ?? null },
+      usage: { shellLeases: leases.length, reservedMemoryMb: leases.reduce((n, l) => n + (leaseMemoryMb(l)), 0), inferenceRunning: c?.hb?.inferenceRunning ?? 0, inferenceQueued: c?.hb?.inferenceQueued ?? 0, loadAvg: c?.hb?.loadAvg ?? null, freeMemMb: c?.hb?.freeMemMb ?? null, swapUsedMb: c?.hb?.swapUsedMb ?? null },
       capabilities: w.capabilities,
     };
   }
@@ -657,7 +660,7 @@ export class FabricHub {
   }
 
   /** Reserves capacity on a compatible worker and prepares the run's workspace. Selection and reservation are one synchronous step. */
-  async acquire(companyId: string, a: { agentId: string; runId: string; environmentId: string; workerId?: string | null; requirements?: Requirements; needsInference?: boolean; workspaceKey?: string; reuse?: boolean }): Promise<LeaseRec> {
+  async acquire(companyId: string, a: { agentId: string; runId: string; environmentId: string; workerId?: string | null; requirements?: Requirements; needsInference?: boolean; workspaceKey?: string; reuse?: boolean }, handedOver = false): Promise<LeaseRec> {
     if (!ID.test(a.agentId) || !ID.test(a.runId) || !ID.test(a.environmentId)) throw new HttpError(400, "bad_request", "Bad agent, run or environment id.");
     const invalid = requirementErrors(a.requirements);
     if (invalid.length) throw new HttpError(400, "bad_request", invalid.join(", "));
@@ -668,11 +671,11 @@ export class FabricHub {
       const dup = Object.values(s.leases).find((l) => l.state === "active" && l.companyId === companyId && l.agentId === a.agentId && l.workspace.endsWith(`/${wsKey}`));
       // A kept (reusable) lease the engine has not released is the same agent coming back to its own workspace: hand it back.
       // It gets a new lease on the same workspace; the old one is released so two runs never share one lease.
-      if (dup && a.reuse && dup.environmentId === a.environmentId) {
+      if (dup && !handedOver && a.reuse && dup.environmentId === a.environmentId) {
         if ([...(this.conns.get(dup.workerId)?.execs.values() ?? [])].some((e) => e.leaseId === dup.id)) throw new HttpError(409, "lease_conflict", "That thread still has a running command.");
         await this.release(companyId, dup.id);
         this.audit("provider", "lease.supersede", dup.workerId, dup.id);
-        return this.acquire(companyId, a);
+        return this.acquire(companyId, a, true);
       }
       if (dup) throw new HttpError(409, "lease_conflict", "That agent already holds a lease on this workspace.");
       const all = Object.values(s.workers).filter((w) => w.state === "adopted").map((w) => this.candidate(w, Object.values(s.leases)));
@@ -681,7 +684,10 @@ export class FabricHub {
       const sel = select(all, { companyId, workerId: prior?.workerId ?? a.workerId ?? null, requirements: a.requirements, needsInference: a.needsInference });
       if (!sel.ok) throw new HttpError(409, sel.code, `No worker can take this run: ${sel.reasons.map((r) => `${r.name}: ${r.reasons.join(", ")}`).join("; ") || "no workers are adopted"}`);
       const root = sel.worker.capabilities?.workspaceRoot ?? "/workspaces";
-      created = { id: `wl_${randomBytes(8).toString("hex")}`, workerId: sel.worker.id, companyId, agentId: a.agentId, runId: a.runId, environmentId: a.environmentId, workspace: `${root.replace(/\/+$/, "")}/${sanitizeKey(companyId)}/${sanitizeKey(a.agentId)}/${wsKey}`, state: "active", needsInference: !!a.needsInference || !!a.requirements?.localModel, memoryMb: reservationMb({ companyId, ...a }), requirements: a.requirements ?? {}, createdAt: this.now() };
+      const workspace = `${root.replace(/\/+$/, "")}/${sanitizeKey(companyId)}/${sanitizeKey(a.agentId)}/${wsKey}`;
+      // An earlier lease may still be stopping commands here, or be about to delete these files.
+      if (Object.values(s.leases).some((l) => l.releasing && l.workerId === sel.worker.id && l.workspace === workspace)) throw new HttpError(409, "no_capacity", "The previous commands in that workspace are still stopping.");
+      created = { id: `wl_${randomBytes(8).toString("hex")}`, workerId: sel.worker.id, companyId, agentId: a.agentId, runId: a.runId, environmentId: a.environmentId, workspace, state: "active", needsInference: !!a.needsInference || !!a.requirements?.localModel, memoryMb: reservationMb({ companyId, ...a }), requirements: a.requirements ?? {}, createdAt: this.now() };
       this.mutate((st) => { st.leases[created.id] = created; });
     }
     try {
@@ -710,15 +716,17 @@ export class FabricHub {
     const w = this.worker(l.workerId);
     if (l.state === "destroyed" || !w || w.state !== "adopted") throw new HttpError(410, "expired", "That lease is gone.");
     if (l.state !== "active") {
+      // "Gone" lets the provider start a fresh lease on another worker.
+      if (w.disabled || w.draining) throw new HttpError(410, "expired", "The worker is not taking work.");
       if (l.releasing) throw new HttpError(409, "no_capacity", "The previous commands are still stopping.");
       const s = this.read();
       const c = this.candidate(w, Object.values(s.leases));
-      const sel = select([c], { companyId, requirements: { ...l.requirements, memoryMb: l.memoryMb ?? DEFAULT_JOB_MEMORY_MB }, needsInference: l.needsInference });
+      const sel = select([c], { companyId, requirements: { ...l.requirements, memoryMb: leaseMemoryMb(l) }, needsInference: l.needsInference });
       if (!sel.ok) throw new HttpError(409, sel.code, sel.reasons.flatMap((r) => r.reasons).join(", "));
-      this.setLease(id, { state: "active" });
+      this.setLease(id, { state: "active", memoryMb: leaseMemoryMb(l) });
     }
     try { await this.call(l.workerId, "ws.ensure", { path: l.workspace, mode: "directory" }); }
-    catch (e) { if (previous !== "active") this.setLease(id, { state: previous }); throw e; }
+    catch (e) { if (previous !== "active" && this.read().leases[id]?.state === "active") this.setLease(id, { state: previous }); throw e; }
     this.audit("provider", "lease.resume", l.workerId, id);
     return this.lease(companyId, id);
   }
@@ -777,11 +785,12 @@ export class FabricHub {
   }
 
   private async finishRelease(l: LeaseRec) {
-    if (await this.killAll(l.workerId, l.id)) this.setLease(l.id, { releasing: false });
+    if (await this.killAll(l.workerId, l.id) && this.read().leases[l.id]?.state !== "destroyed") this.setLease(l.id, { releasing: false });
   }
 
   async release(companyId: string, id: string): Promise<LeaseRec> {
     const l = this.lease(companyId, id);
+    if (l.state === "destroyed") return this.destroy(companyId, id);
     if (l.state === "active") {
       // State first: while the cancel is in flight no new command may be admitted on this lease.
       this.setLease(id, { state: "released", releasing: true, releasedAt: this.now() });

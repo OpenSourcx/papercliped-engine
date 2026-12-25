@@ -66,6 +66,15 @@ describe("inference gate", () => {
     expect(tags.models[0].name).toBe("qwen2.5-coder:3b");
   });
 
+  it("without a cap leaves the context to Ollama, except for a known coding profile", async () => {
+    const up = await fakeOllama(1);
+    const { base } = await gateFor(up.url, 1, null);
+    const ctx = async (body: unknown) => { await fetch(`${base}/api/chat`, { method: "POST", body: JSON.stringify(body) }); return (up.seen.bodies.at(-1) as { options?: { num_ctx?: number } }).options?.num_ctx; };
+    expect(await ctx({ model: "m" })).toBeUndefined();
+    expect(await ctx({ model: "m", options: { num_ctx: 65536 } })).toBe(65536);
+    expect(await ctx({ model: "qwen2.5-coder:3b", options: { num_ctx: 65536 } })).toBe(4096);
+  });
+
   it("releases the slot when a client gives up", async () => {
     const up = await fakeOllama(200);
     const { g, base } = await gateFor(up.url, 1, null);

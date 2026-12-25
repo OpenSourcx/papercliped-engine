@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statfsSync } from "node:fs";
 import { arch, cpus, hostname, loadavg, networkInterfaces, totalmem, userInfo } from "node:os";
 import type { Capabilities, Heartbeat } from "@papercliped-engine/worker-fabric";
-import { workerLimits, codingProfile } from "@papercliped-engine/worker-fabric";
+import { workerLimits, codingProfile, contextLimit } from "@papercliped-engine/worker-fabric";
 import { memorySnapshot } from "./memory.ts";
 import { workerPath } from "./environment.ts";
 import { readQualifications } from "./qualification.ts";
@@ -86,6 +86,14 @@ export async function runningModels(caps: Capabilities | null, fetchFn: typeof f
   } catch { return []; }
 }
 
+/** Whether the installed models are no longer the ones last reported (pulled, removed, or a tag moved to a new digest). */
+export async function modelsChanged(caps: Capabilities | null, fetchFn: typeof fetch = fetch): Promise<boolean> {
+  if (!caps?.inference) return false;
+  const now = await probeOllama([caps.inference.url], fetchFn);
+  const key = (m: { name: string; digest?: string }[]) => m.map((x) => `${x.name}@${x.digest ?? ""}`).sort().join("\n");
+  return !!now && key(now.models) !== key(caps.inference.models);
+}
+
 export function networks(ts: string | null, inspect: typeof networkInterfaces = networkInterfaces): Capabilities["networks"] {
   const out: Capabilities["networks"] = [];
   if (ts) out.push({ provider: "tailscale", address: ts });
@@ -122,14 +130,15 @@ export async function detectCapabilities(o: { workspaceRoot: string; ollamaUrl: 
   const limits = workerLimits({ memMb: memory.totalMb, cpu: { model: "", cores: c.length } });
   const user = userInfo().username;
   const uid = process.getuid?.() ?? null;
+  const maxContext = contextLimit(o.maxContext, gpu);
   const qualifications = (o.stateDir ? readQualifications(o.stateDir) : []).filter((q) =>
     q.executedAs === `${uid}:${user}` && q.aiderVersion === tools.aider &&
     inf?.models.some((m) => m.name === q.model && m.digest === q.digest) &&
-    q.maxContext === Math.min(o.maxContext ?? 4096, codingProfile(q.model)?.maxContext ?? Infinity));
+    q.maxContext === Math.min(maxContext ?? 4096, codingProfile(q.model)?.maxContext ?? Infinity));
   return {
     os, arch: arch() === "x64" ? "amd64" : arch() === "arm64" ? "arm64" : arch(), hostname: hostname(), cpu: { model: c[0]?.model ?? "unknown", cores: c.length }, memMb: memory.totalMb,
     memory, execution: { user, uid, ...limits },
-    gpu, storage, tools, inference: inf ? { runtime: "ollama", url: inf.url, models: inf.models, maxContext: o.maxContext ?? 4096, qualifications } : null, networks: networks(ts), workspaceRoot: o.workspaceRoot,
+    gpu, storage, tools, inference: inf ? { runtime: "ollama", url: inf.url, models: inf.models, ...(maxContext ? { maxContext } : {}), qualifications } : null, networks: networks(ts), workspaceRoot: o.workspaceRoot,
     ...(o.setupMode ? { setupMode: o.setupMode } : {}),
   };
 }

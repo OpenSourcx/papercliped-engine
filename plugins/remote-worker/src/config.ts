@@ -23,7 +23,7 @@ export function parseConfig(raw: Record<string, unknown>): RemoteWorkerConfig {
   if (typeof r.gpu === "boolean") requirements.gpu = r.gpu;
   if (str(r.localModel)) requirements.localModel = str(r.localModel)!;
   if (typeof r.minFreeMemMb === "number") requirements.minFreeMemMb = r.minFreeMemMb;
-  if (typeof r.memoryMb === "number") requirements.memoryMb = r.memoryMb;
+  if (r.memoryMb != null) requirements.memoryMb = r.memoryMb as number; // checkConfig refuses a bad type
   return {
     controlUrl: (str(raw.controlUrl) ?? DEFAULT_CONTROL_URL).replace(/\/+$/, ""),
     controlToken: str(raw.controlToken),

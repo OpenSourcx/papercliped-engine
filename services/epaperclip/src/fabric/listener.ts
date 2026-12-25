@@ -38,7 +38,8 @@ function requirements(v: unknown) {
     ...(typeof r.gpu === "boolean" ? { gpu: r.gpu } : {}),
     ...(typeof r.localModel === "string" ? { localModel: r.localModel } : {}),
     ...(typeof r.minFreeMemMb === "number" ? { minFreeMemMb: r.minFreeMemMb } : {}),
-    ...(typeof r.memoryMb === "number" ? { memoryMb: r.memoryMb } : {}),
+    // Kept whatever its type: the hub refuses a bad budget instead of quietly using the default.
+    ...(r.memoryMb != null ? { memoryMb: r.memoryMb as number } : {}),
   };
 }
 
