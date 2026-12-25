@@ -180,7 +180,7 @@ rename a node.
 POST /control/v1/probe      { requirements?, workerId? }                           -> { ok, candidates:[{workerId,name,online,reasons[]}], summary }
 POST /control/v1/leases     { agentId, runId, environmentId, workerId?, requirements?, reuse?, workspaceKey?, needsInference? }
                             -> 201 { leaseId, workerId, workerName, workspace }     409 { code:"no_capacity"|"no_match"|"offline", reasons[] }
-POST /control/v1/leases/:id/resume   -> { leaseId, workspace } | 410 { code:"expired" }
+POST /control/v1/leases/:id/resume   { requirements?, needsInference? } -> { leaseId, workspace } | 410 { code:"expired" }
 POST /control/v1/leases/:id/workspace { mode?: "directory"|"worktree", repo?, ref? }   -> { cwd }
 POST /control/v1/leases/:id/exec     { command, args?, cwd?, env?, stdin?, timeoutMs? }
                             -> 200 application/x-ndjson: {"ev":"out","stream":"stdout","data":"..."} ... {"ev":"exit","exitCode":0,"signal":null,"timedOut":false}
@@ -191,6 +191,8 @@ POST /control/v1/leases/:id/destroy   -> { state:"destroyed" } | 409 { code:"sti
 
 `still_stopping` means the worker has not confirmed that the lease's commands ended. The slot and memory stay reserved, the
 host keeps trying, and asking again succeeds once it is confirmed. The provider gives the engine no receipt until then.
+One exception: destroying a lease on a **revoked** worker completes with a receipt although nobody confirmed that its commands
+ended, because that worker can never reconnect. Such a receipt does not prove that the machine was cleaned.
 
 ## 6. Scheduling
 

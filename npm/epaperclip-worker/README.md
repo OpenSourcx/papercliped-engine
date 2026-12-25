@@ -29,7 +29,7 @@ The worker only connects **out** to the host's Fabric port; it opens no port. Pa
 
 ## Coding readiness
 
-Run tool installation and qualification as the same account that runs the persistent worker. For a system install, use `sudo epaperclip-worker install-aider`, then drain the worker and run `sudo epaperclip-worker qualify --model qwen2.5-coder:3b` with enough free physical memory and the daemon's inference gate running. Refresh its capabilities in the console afterward. These commands install a pinned Aider into the worker account and record a bounded coding test separately from model inventory.
+Run tool installation and qualification as the same account that runs the persistent worker. For a system install, use `sudo epaperclip-worker install-aider`, then drain the worker and run `sudo epaperclip-worker qualify --model qwen2.5-coder:3b` with enough free physical memory and the daemon's inference gate running. Afterwards, refresh its capabilities in the console and select **Stop draining**, or the worker takes no jobs. These commands install a pinned Aider into the worker account and record a bounded coding test separately from model inventory.
 
 See [worker readiness and supported platforms](https://github.com/OpenSourcx/papercliped-engine/blob/main/docs/WORKER-READINESS.md). Cloud-backed execution does not require a local model. Swap does not increase model capacity.
 
