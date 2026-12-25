@@ -4,9 +4,9 @@ import type { Capabilities } from "../../data/engine/fabric.ts";
 import { gb, gpuText, modelNames } from "./util.ts";
 
 /** A label over a value; machine values are mono. */
-export function Fact({ label, children, mono }: { label: string; children: ReactNode; mono?: boolean }) {
+export function Fact({ label, children, mono, className = "" }: { label: string; children: ReactNode; mono?: boolean; className?: string }) {
   return (
-    <div className="min-w-0">
+    <div className={`min-w-0 ${className}`}>
       <dt className="text-micro uppercase tracking-label text-ink-3">{label}</dt>
       <dd className={`mt-0.5 text-compact text-ink break-words ${mono ? "font-mono tabular-nums" : ""}`}>{children}</dd>
     </div>
@@ -27,10 +27,10 @@ export function CapabilityFacts({ c }: { c: Capabilities | null }) {
       <Fact label="Memory" mono>{gb(c.memMb)}</Fact>
       <Fact label="GPU">{gpuText(c)}</Fact>
       <Fact label="Storage">{c.storage.length === 0 ? "Not reported" : c.storage.map((s) => `${s.path}: ${Math.round(s.freeGb)} of ${Math.round(s.totalGb)} GB free`).join("; ")}</Fact>
-      <Fact label="Installed models">{c.inference ? (models.length ? models.join(", ") : `${c.inference.runtime}, no models`) : "No model runtime"}</Fact>
       <Fact label="Worker account">{c.execution?.user ?? "Not reported"}</Fact>
-      <Fact label="Coding checks">{c.inference?.qualifications?.length ? c.inference.qualifications.map((q) => `${q.model}: ${q.passed ? "passed bounded test" : "failed"}`).join("; ") : "Not qualified"}</Fact>
-      <Fact label="Workspace root" mono>{c.workspaceRoot}</Fact>
+      <Fact label="Workspace root" mono className="col-span-2 sm:col-span-1">{c.workspaceRoot}</Fact>
+      <Fact label="Local models" className="col-span-2 sm:col-span-3">{c.inference ? (models.length ? <span className="font-mono">{models.join(", ")}</span> : `${c.inference.runtime}, no models`) : "No model runtime"}</Fact>
+      <Fact label="Coding checks" className="col-span-2 sm:col-span-3">{c.inference?.qualifications?.length ? c.inference.qualifications.map((q, i) => <span key={q.model}>{i > 0 && "; "}<span className="font-mono">{q.model}</span>: {q.passed ? "passed bounded test" : "failed"}</span>) : "Not qualified"}</Fact>
       <div className="col-span-2 sm:col-span-3 min-w-0">
         <dt className="text-micro uppercase tracking-label text-ink-3">Tools</dt>
         <dd className="mt-1 flex flex-wrap gap-1.5">

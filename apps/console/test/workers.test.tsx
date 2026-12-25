@@ -348,6 +348,7 @@ describe("run agents on a worker", () => {
     expect(field.tagName).toBe("SELECT");
     expect(within(field).getAllByRole("option").map((o) => o.textContent)).toEqual(["None needed"]);
     expect(screen.getByText(/epaperclip-worker qualify --model/)).toBeTruthy();
+    expect(screen.getByText("sudo epaperclip-worker install-aider")).toBeTruthy();
   });
 
   it("keeps the dialog open and says why when creation fails", async () => {
