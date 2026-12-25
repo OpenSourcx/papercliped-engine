@@ -28,5 +28,5 @@ export function workerLimits(c: Pick<Capabilities, "memMb" | "cpu">) {
 }
 
 export function codingProfile(model: string) {
-  return CODING_PROFILES[model as keyof typeof CODING_PROFILES];
+  return Object.hasOwn(CODING_PROFILES, model) ? CODING_PROFILES[model as keyof typeof CODING_PROFILES] : undefined;
 }

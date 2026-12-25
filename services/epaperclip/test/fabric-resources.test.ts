@@ -259,6 +259,65 @@ describe("worker resource admission", () => {
     await h.hub.destroy("co", newer.id);
     expect(existsSync(newer.workspace)).toBe(false);
   });
+  it.each(["newer", "older"])("removes nothing while the %s of two leases on a workspace may still run commands", async (which) => {
+    const { h } = await setup(16384, 100_000);
+    const again = { ...request("a"), workspaceKey: "thread", reuse: true };
+    const older = await h.hub.acquire("co", again);
+    const newer = await h.hub.acquire("co", { ...again, runId: "a2" });
+    const [busy, other] = which === "newer" ? [newer, older] : [older, newer];
+    writeFileSync(join(newer.workspace, "new.txt"), "new");
+    const spy = failing(h, "cancel");
+    expect(await h.hub.destroy("co", busy.id)).toMatchObject({ releasing: true });
+    spy.mockRestore();
+    await h.hub.destroy("co", other.id);
+    expect(existsSync(join(newer.workspace, "new.txt"))).toBe(true);
+    await h.hub.destroy("co", busy.id);
+    expect(existsSync(newer.workspace)).toBe(false);
+  });
+  describe("a malformed report from one organization's worker", () => {
+    const model = "qwen2.5-coder:3b";
+    const two = async () => {
+      const h = await startHost({ hbMs: 100_000 }); hs.push(h);
+      const inference = { runtime: "ollama" as const, url: "http://127.0.0.1:1", maxContext: 4096, models: [{ name: model, digest: "d" }], qualifications: [{ suite: "slug-v1" as const, model, digest: "d", aiderVersion: "1", executedAs: "1:w", maxContext: 4096, passed: true, testedAt: 1 }] };
+      const good = { inference, tools: { git: "2", aider: "1" }, execution: { user: "w", uid: 1, shellSlots: 1, reserveMemoryMb: 1024 } };
+      const [a, b] = [newWorker({ caps: good }), newWorker({ caps: good })]; ws.push(a, b);
+      // Each worker runs an inference gate: give each a free port.
+      for (const w of [a, b]) { const c = w.files.config(); c.inference.gatePort = 0; w.files.saveConfig(c); }
+      const bad = await adoptOnline(h, a, "a", ["orgA"]);
+      const fine = await adoptOnline(h, b, "b", ["orgB"]);
+      const say = (v: unknown) => (a.client as unknown as { send: (v: unknown) => void }).send(v);
+      const place = async (runId: string, requirements = {}) => expect(await control(h, h.hub.issueControlToken("orgB"), "/control/v1/leases", { ...request("x"), runId, requirements })).toMatchObject({ status: 201, json: { workerId: fine } });
+      return { h, a, bad, say, place };
+    };
+    it("is refused, and never stops another organization's placement", async () => {
+      const { h, a, bad, say, place } = await two();
+      const before = h.hub.worker(bad)!.capabilities!;
+      const reports = [{ arch: "arm64" }, { ...before, cpu: null }, { ...before, memMb: 0 }, { ...before, tools: null }, { ...before, inference: {} }, { ...before, inference: { ...before.inference, models: [null] } }, { ...before, inference: { ...before.inference, qualifications: [null] } }];
+      for (const caps of reports) say({ ev: "caps", caps });
+      await until(() => h.hub.auditList().events.filter((e) => e.action === "caps.rejected").length === reports.length, 5000, "the reports to be refused");
+      expect(h.hub.worker(bad)!.capabilities).toEqual(before);
+      await place("r1", { tools: ["git"] });
+      a.client.stop();
+      await until(() => !h.hub.online(bad));
+      await place("r2");
+    });
+    it("only passes over its own worker when it is already saved", async () => {
+      const { h, bad, place } = await two();
+      const stored = h.state.getSetting<any>("fabric");
+      stored.workers[bad].capabilities = { arch: "arm64" };
+      h.state.setSetting("fabric", stored);
+      await place("r1", { tools: ["git"] });
+      expect(h.hub.workers().find((x) => x.id === bad)!.capabilities).toBeNull();
+      await expect(h.hub.acquire("orgA", request("y"))).rejects.toMatchObject({ code: "no_capacity" });
+    });
+    it("keeps malformed loaded models out of the scheduler", async () => {
+      const { h, bad, say, place } = await two();
+      const entry = { name: model, digest: "d", ramMb: 9, context: 4096 };
+      say({ ev: "hb", hb: { freeMemMb: 13_000, loadedModels: [null, { name: model }, { ...entry, ramMb: "9" }, ...Array(100).fill(entry)] } });
+      await h.hub.call(bad, "cancel", { target: "*", owner: "none" });
+      await place("r1", { localModel: model });
+    });
+  });
   it("drops a removal saved by an earlier version when a running lease already uses the path", async () => {
     const { h, id } = await setup(16384, 300);
     const lease = await h.hub.acquire("co", request("a"));

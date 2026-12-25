@@ -42,6 +42,35 @@ export interface Heartbeat {
   inferenceQueued: number;
 }
 
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isList = (v: unknown, each: (x: Record<string, unknown>) => boolean) => Array.isArray(v) && v.every((x) => isObj(x) && each(x));
+
+/**
+ * Whether a worker's report has the shape the host relies on. A worker is not trusted to send a sound one, and the
+ * scheduler reads every worker's report for every request, so a malformed one must never get that far.
+ */
+export function validCapabilities(v: unknown): v is Capabilities {
+  if (!isObj(v) || !isStr(v.arch) || !isStr(v.hostname)) return false;
+  if (!isObj(v.os) || !isStr(v.os.name) || !isStr(v.os.version)) return false;
+  if (!isObj(v.cpu) || !isStr(v.cpu.model) || !isNum(v.cpu.cores) || v.cpu.cores < 0) return false;
+  if (!isNum(v.memMb) || v.memMb <= 0) return false;
+  if (v.memory != null && (!isObj(v.memory) || (v.memory.availableMb !== null && !isNum(v.memory.availableMb)))) return false;
+  if (v.execution != null && (!isObj(v.execution) || !isStr(v.execution.user))) return false;
+  if (!isObj(v.gpu) || typeof v.gpu.present !== "boolean" || (v.gpu.vramMb != null && !isNum(v.gpu.vramMb))) return false;
+  if (!isObj(v.tools) || !Object.values(v.tools).every(isStr) || !isStr(v.workspaceRoot)) return false;
+  if (!isList(v.storage, (s) => isStr(s.path) && isNum(s.totalGb) && isNum(s.freeGb)) || !isList(v.networks, (n) => isStr(n.provider) && isStr(n.address))) return false;
+  const i = v.inference;
+  return i == null || (isObj(i) && isStr(i.url) && isList(i.models, (m) => isStr(m.name)) && (i.maxContext == null || isNum(i.maxContext))
+    && (i.qualifications == null || isList(i.qualifications, (q) => isStr(q.model) && typeof q.passed === "boolean")));
+}
+
+/** The well-formed entries of a heartbeat's loaded models, at most 64. */
+export function validLoadedModels(v: unknown): NonNullable<Heartbeat["loadedModels"]> {
+  return Array.isArray(v) ? v.filter((m) => isObj(m) && isStr(m.name) && isStr(m.digest) && isNum(m.ramMb) && isNum(m.context)).slice(0, 64) : [];
+}
+
 /** worker -> host, unsolicited. */
 export type WorkerEvent =
   | { ev: "caps"; caps: Capabilities; version: string }

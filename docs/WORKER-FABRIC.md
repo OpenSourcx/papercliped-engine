@@ -99,6 +99,7 @@ dependency):
    human to approve.
 5. Then request/response RPC and events, all `{id, op, args}` → `{id, ok, result | error}` plus `{id, ev}` streams.
 
+The host refuses a capability report that lacks the expected shape, keeps the last good one and records `caps.rejected`.
 Worker to host messages: `caps` (full capability report, on connect and on change), `hb` (heartbeat every 10 s with
 load, free memory, running jobs, inference queue depth), `ev` streams for output. Host to worker ops: `ws.ensure`,
 `ws.remove`, `exec` (streamed `out`/`exit`), `cancel`, `caps.refresh`, `infer.status`, `drain`, `revoked`,

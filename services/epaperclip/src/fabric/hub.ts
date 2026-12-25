@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { LIMITS, ServerHandshake, fingerprint, generateIdentity, select, sha256hex, verificationString, newPairingSecret, encodePairing, recommendModels, usableMemory, type Candidate, type Capabilities, type Heartbeat, type Identity, type Requirements, type Transport, endpointsFor, type SchedRequest } from "@papercliped-engine/worker-fabric";
 import type { StateStore } from "../state.ts";
 import { HttpError } from "../http.ts";
-import { reservationMb, requirementErrors, workerLimits } from "@papercliped-engine/worker-fabric";
+import { reservationMb, requirementErrors, validCapabilities, validLoadedModels, workerLimits } from "@papercliped-engine/worker-fabric";
 
 /**
  * The Worker Fabric hub: the durable registry of adopted workers and everything the host decides about them. It owns
@@ -36,6 +36,9 @@ export interface WorkerRec {
 interface PairingRec { id: string; name: string; hash: string; createdAt: number; expiresAt: number; companies: string[] | null; by: string; state?: "used" | "cancelled"; endedAt?: number; workerId?: string }
 /** What a lease reserves. Leases from before reservations were stored are charged by the same rule as new ones. */
 const leaseMemoryMb = (l: LeaseRec) => l.memoryMb ?? reservationMb({ companyId: l.companyId, requirements: l.requirements, needsInference: l.needsInference });
+
+/** A worker's hardware report, or null when an earlier version saved one the host can't rely on. Only that worker is then passed over. */
+const reported = (w: WorkerRec) => (validCapabilities(w.capabilities) ? w.capabilities : null);
 
 export interface LeaseRec {
   id: string;
@@ -194,7 +197,7 @@ export class FabricHub {
       shellSlots: w.shellSlots, inferenceSlots: w.inferenceSlots, shellLeases: mine.length, inferenceLeases: mine.filter((l) => l.needsInference).length,
       freeMemMb: hb && this.now() - hb.at < this.hbMs * 3 ? hb.freeMemMb : null,
       loadedModels: hb?.loadedModels,
-      reservedMemoryMb: mine.reduce((sum, l) => sum + (leaseMemoryMb(l)), 0), capabilities: w.capabilities,
+      reservedMemoryMb: mine.reduce((sum, l) => sum + (leaseMemoryMb(l)), 0), capabilities: reported(w),
     };
   }
   online(workerId: string): boolean {
@@ -208,7 +211,7 @@ export class FabricHub {
       id: w.id, name: w.name, state: w.state, online: this.online(w.id), draining: w.draining, disabled: w.disabled, fingerprint: w.fingerprint, version: w.version,
       lastSeen: c ? this.now() : w.lastSeen, connectedSince: c ? c.connectedAt : null, transport: w.transport, companies: w.companies, shellSlots: w.shellSlots, inferenceSlots: w.inferenceSlots,
       usage: { shellLeases: leases.length, reservedMemoryMb: leases.reduce((n, l) => n + (leaseMemoryMb(l)), 0), inferenceRunning: c?.hb?.inferenceRunning ?? 0, inferenceQueued: c?.hb?.inferenceQueued ?? 0, loadAvg: c?.hb?.loadAvg ?? null, freeMemMb: c?.hb?.freeMemMb ?? null, swapUsedMb: c?.hb?.swapUsedMb ?? null },
-      capabilities: w.capabilities,
+      capabilities: reported(w),
     };
   }
   workers() {
@@ -394,7 +397,7 @@ export class FabricHub {
     } else if (mode === "auth") {
       return void this.audit("worker", "connect.unknown", wantId, `${remote} ${fp}`), null;
     } else {
-      const caps = auth.caps ?? null;
+      const caps = validCapabilities(auth.caps) ? auth.caps : null;
       if (auth.pairing) {
         const p = this.consumePairing(auth.pairing);
         if (!p) return void this.audit("worker", "pairing.rejected", undefined, `${remote} ${fp} (code unknown, used, cancelled, expired or wrong)`), null;
@@ -487,12 +490,12 @@ export class FabricHub {
     switch (m.ev) {
       case "hb": {
         const hb = m.hb as Heartbeat;
-        if (hb && typeof hb === "object") conn.hb = { at: this.now(), loadAvg: num(hb.loadAvg), freeMemMb: num(hb.freeMemMb), swapUsedMb: num(hb.swapUsedMb) ?? 0, loadedModels: Array.isArray(hb.loadedModels) ? hb.loadedModels : [], running: num(hb.running) ?? 0, inferenceRunning: num(hb.inferenceRunning) ?? 0, inferenceQueued: num(hb.inferenceQueued) ?? 0 };
+        if (hb && typeof hb === "object") conn.hb = { at: this.now(), loadAvg: num(hb.loadAvg), freeMemMb: num(hb.freeMemMb), swapUsedMb: num(hb.swapUsedMb) ?? 0, loadedModels: validLoadedModels(hb.loadedModels), running: num(hb.running) ?? 0, inferenceRunning: num(hb.inferenceRunning) ?? 0, inferenceQueued: num(hb.inferenceQueued) ?? 0 };
         break;
       }
       case "caps": {
-        const caps = m.caps as Capabilities;
-        if (!caps || typeof caps !== "object" || typeof caps.arch !== "string") break;
+        const caps = m.caps;
+        if (!validCapabilities(caps)) { this.audit("worker", "caps.rejected", conn.workerId, "malformed capability report"); break; }
         this.mutate((s) => {
           const w = s.workers[conn.workerId];
           if (!w) return;
@@ -607,14 +610,15 @@ export class FabricHub {
   setup(id: string) {
     const w = this.worker(id);
     if (!w || w.state !== "adopted") throw new HttpError(404, "not_found", "No such worker.");
-    if (!w.capabilities) throw new HttpError(409, "no_capabilities", "This worker hasn't reported its hardware yet.");
+    const caps = reported(w);
+    if (!caps) throw new HttpError(409, "no_capabilities", "This worker hasn't reported its hardware yet.");
     return {
       workerId: id,
       name: w.name,
       online: this.workers().find((x) => x.id === id)?.online === true,
-      setupMode: w.capabilities.setupMode ?? null,
-      usable: usableMemory(w.capabilities),
-      recommendations: recommendModels(w.capabilities),
+      setupMode: caps.setupMode ?? null,
+      usable: usableMemory(caps),
+      recommendations: recommendModels(caps),
     };
   }
 
@@ -866,8 +870,9 @@ export class FabricHub {
     const mine = this.mutate((s) => {
       if (!s.leases[id]) return false;
       delete s.leases[id];
-      // A later lease on the same kept workspace owns the files now.
-      const taken = Object.values(s.leases).some((x) => x.workerId === l.workerId && x.workspace === l.workspace && x.state !== "destroyed" && (x.state === "active" || x.createdAt > l.createdAt));
+      // A later lease on the same kept workspace owns the files now, and nothing is removed under commands that may still run.
+      // Whichever of those leases is destroyed last removes the files.
+      const taken = Object.values(s.leases).some((x) => x.workerId === l.workerId && x.workspace === l.workspace && (x.state === "active" || x.releasing || x.createdAt > l.createdAt));
       const w = s.workers[l.workerId];
       // Owed before it is tried, so a failure or a restart can't lose the removal or hand the path to a new lease.
       if (!taken && w?.state === "adopted" && !w.cleanup.includes(l.workspace)) w.cleanup.push(l.workspace);

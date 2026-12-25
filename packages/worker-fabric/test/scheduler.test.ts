@@ -57,6 +57,8 @@ describe("scheduler", () => {
   it("says when this version cannot check a model, instead of asking for a memory budget", () => {
     const c = caps();
     c.inference!.models.push({ name: "llama3.1:8b", digest: "l" });
+    // A name every object has is not a known model either.
+    expect(select([w("a")], { companyId: "co", requirements: { localModel: "constructor" } })).toMatchObject({ ok: false, reasons: [{ reasons: expect.arrayContaining([expect.stringMatching(/constructor cannot be checked/)]) }] });
     for (const memoryMb of [undefined, 1024]) {
       const r = select([w("a", { capabilities: c })], { companyId: "co", requirements: { localModel: "llama3.1:8b", ...(memoryMb ? { memoryMb } : {}) } });
       expect(r).toMatchObject({ ok: false, code: "no_match" });
