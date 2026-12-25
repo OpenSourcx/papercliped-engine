@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { cgroupMemory, parseMeminfo, parseVmStat } from "../src/memory.ts";
@@ -23,6 +23,11 @@ const caps: Capabilities = {
   inference: { runtime: "ollama", url: "http://raw:11434", maxContext: 4096, models: [{ name: "qwen2.5-coder:3b", digest: "sha3" }, { name: "qwen2.5-coder:7b", digest: "sha7" }] },
 };
 const health = (async () => new Response(JSON.stringify({ gate: true, upstream: "http://raw:11434", maxContext: 4096, running: 0, queued: 0 }))) as typeof fetch;
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); } catch { return false; } };
+/** Starts one process in its own group and one that leaves it, then waits. */
+const spawner = "import subprocess, time\npids = [subprocess.Popen(['sleep', '60'], start_new_session=s).pid for s in (False, True)]\nopen('pids.tmp', 'w').write(' '.join(map(str, pids)))\nimport os\nos.rename('pids.tmp', 'pids')\ntime.sleep(60)\n";
+const started = (dir: string) => readFileSync(join(dir, "pids"), "utf8").split(" ").map(Number);
 
 describe("worker readiness", () => {
   it("uses reclaimable Linux MemAvailable and keeps swap separate", () => {
@@ -141,17 +146,37 @@ describe("worker readiness", () => {
   });
   it("stops every process a check started when it times out, also one that left its group", async () => {
     const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
-    const alive = (pid: number) => { try { process.kill(pid, 0); return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); } catch { return false; } };
-    const code = "import subprocess, time\npids = [subprocess.Popen(['sleep', '60'], start_new_session=s).pid for s in (False, True)]\nopen('pids', 'w').write(' '.join(map(str, pids)))\ntime.sleep(60)\n";
     try {
-      const r = await execBounded("python3", ["-c", code], dir, process.env, 1500);
+      const r = await execBounded("python3", ["-c", spawner], dir, process.env, 1500);
       expect(r).toMatchObject({ ok: false, output: expect.stringContaining("timed out") });
-      const pids = readFileSync(join(dir, "pids"), "utf8").split(" ").map(Number);
+      const pids = started(dir);
       expect(pids).toHaveLength(2);
       expect(pids.filter(alive)).toEqual([]);
       expect(await execBounded("sh", ["-c", "echo out; echo err >&2"], dir, process.env)).toEqual({ ok: true, output: "out\n\nerr\n" });
       expect(await execBounded("no-such-command", [], dir, process.env)).toMatchObject({ ok: false });
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
+  it.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)("stops those processes too when the check itself gets %s", async (signal) => {
+    const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
+    const source = JSON.stringify(new URL("../src/qualification.ts", import.meta.url).href);
+    writeFileSync(join(dir, "check.mjs"), `const { execBounded } = await import(${source});\nawait execBounded("python3", ["-c", ${JSON.stringify(spawner)}], ${JSON.stringify(dir)}, process.env);\nconsole.log("went on");\n`);
+    const check = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(dir, "check.mjs")], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    check.stdout.on("data", (d) => { out += d; });
+    let pids: number[] = [];
+    try {
+      await vi.waitFor(() => { pids = started(dir); }, 10_000);
+      const ended = new Promise((resolve) => check.on("close", (_, s) => resolve(s)));
+      check.kill(signal);
+      expect(await ended).toBe(signal);
+      expect(out).toBe("");
+      expect(pids).toHaveLength(2);
+      expect(pids.filter(alive)).toEqual([]);
+    } finally {
+      check.kill("SIGKILL");
+      for (const pid of pids.filter(alive)) process.kill(pid, "SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 30_000);
   it("keeps the result another check stores while this one is finishing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
@@ -166,7 +191,8 @@ describe("worker readiness", () => {
       writeFileSync(file, JSON.stringify([other]));
       rmSync(`${file}.lock`);
       expect(readQualifications(dir)).toEqual([other]);
-      expect(readQualifications((await mine, dir))).toEqual([other, await mine]);
+      const result = await mine;
+      expect(readQualifications(dir)).toEqual([other, result]);
       expect(existsSync(`${file}.lock`)).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

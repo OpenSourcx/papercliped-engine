@@ -97,7 +97,7 @@ function judge(output: string, names: (readonly [string, string])[]): string[] {
 
 export interface CommandResult { ok: boolean; output: string }
 export type QualificationExec = (command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) => Promise<CommandResult>;
-/** Runs one command in its own process group, and returns only when nothing it started is left running. */
+/** Runs one command in its own process group, and returns only when nothing it started is left running. Interrupting this process stops the command too. */
 export async function execBounded(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs = 180_000): Promise<CommandResult> {
   // The tag finds processes that left the group, the same way a cancelled job's are found.
   const owner = `qualify-${randomBytes(8).toString("hex")}`;
@@ -107,12 +107,23 @@ export async function execBounded(command: string, args: string[], cwd: string, 
   let why = "";
   const stop = (reason: string) => { why ||= reason; kill(); };
   for (const s of ["stdout", "stderr"] as const) child[s].setEncoding("utf8").on("data", (d: string) => { if (out[s].length + d.length > 1024 * 1024) stop("too much output"); else out[s] += d; });
+  // The command has its own group, so Ctrl-C or a closed terminal reaches only this process.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  let interrupted: NodeJS.Signals | undefined;
+  const interrupt = (s: NodeJS.Signals) => { interrupted ??= s; stop(`interrupted by ${s}`); };
+  for (const s of signals) process.on(s, interrupt);
   const closed = new Promise<void>((resolve) => { child.on("close", () => resolve()); });
   const timer = setTimeout(() => stop(`timed out after ${timeoutMs} ms`), timeoutMs);
   const code = await new Promise<number | null>((resolve) => { child.on("exit", resolve); child.on("error", (e) => { why ||= e.message; resolve(null); }); });
   clearTimeout(timer);
   kill();
   try { await new Runner({ out() {}, exit() {} }).cancelAndWait(owner); } catch (e) { why ||= (e as Error).message; }
+  for (const s of signals) process.off(s, interrupt);
+  if (interrupted) {
+    // End the way the signal would have, before a result is stored for a check that did not finish.
+    process.kill(process.pid, interrupted);
+    await new Promise(() => {});
+  }
   // A process that dropped the tag could hold the pipes open for ever.
   await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
   child.stdout.destroy();
