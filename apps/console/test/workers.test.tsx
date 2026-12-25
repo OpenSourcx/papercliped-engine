@@ -105,7 +105,7 @@ describe("workers list", () => {
     const orion = (await screen.findByRole("link", { name: "Orion" })).closest("div.relative")!;
     const o = within(orion as HTMLElement);
     expect(o.getByText("Online")).toBeTruthy();
-    expect(o.getByText(/qwen2.5-coder:3b, qwen2.5-coder:1.5b/)).toBeTruthy();
+    expect(o.getByText("Installed models").nextElementSibling!.textContent).toBe("qwen2.5-coder:3b (passed check), qwen2.5-coder:1.5b (not checked)");
     expect(o.getByText("Orin (nvgpu) (jetson)")).toBeTruthy();
     expect(o.getByText("100.93.29.26")).toBeTruthy();
     expect(o.getByText("2 of 3")).toBeTruthy();
@@ -349,6 +349,7 @@ describe("run agents on a worker", () => {
     expect(within(field).getAllByRole("option").map((o) => o.textContent)).toEqual(["None needed"]);
     expect(screen.getByText(/epaperclip-worker qualify --model/)).toBeTruthy();
     expect(screen.getByText("sudo epaperclip-worker install-aider")).toBeTruthy();
+    expect(screen.getByText("sudo epaperclip-worker qualify --model <model-id>")).toBeTruthy();
   });
 
   it("keeps the dialog open and says why when creation fails", async () => {
