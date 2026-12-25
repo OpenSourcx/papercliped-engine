@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { parseMeminfo } from "../src/memory.ts";
+import { parseMeminfo, parseVmStat } from "../src/memory.ts";
 import { commandEnvironment, inferenceEnvironment } from "../src/environment.ts";
 import { qualifyCoding, readQualifications, type QualificationExec } from "../src/qualification.ts";
 import { type Capabilities } from "@papercliped-engine/worker-fabric";
@@ -24,6 +24,11 @@ describe("worker readiness", () => {
     expect(parseMeminfo("MemTotal: 7654400 kB\nMemFree: 115712 kB\nMemAvailable: 382976 kB\nSwapTotal: 4194304 kB\nSwapFree: 4067328 kB\n"))
       .toEqual({ totalMb: 7475, availableMb: 374, swapTotalMb: 4096, swapUsedMb: 124 });
     expect(parseMeminfo("MemTotal: 7654400 kB\nMemFree: 115712 kB\n").availableMb).toBeNull();
+  });
+  it("counts memory macOS can reclaim, not only its small free list", () => {
+    const text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               12800.\nPages active:                            300000.\nPages inactive:                          256000.\nPages speculative:                         6400.\nPages wired down:                        100000.\n";
+    expect(parseVmStat(text)).toBe(4300);
+    expect(parseVmStat("vm_stat: unavailable")).toBeNull();
   });
   it("continues when Linux denies network interface enumeration", () => {
     expect(networks(null, () => { throw new Error("EPERM"); })).toEqual([]);

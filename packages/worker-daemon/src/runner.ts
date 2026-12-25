@@ -98,7 +98,10 @@ export class Runner {
     const n = this.cancel(owner, id);
     // Include the grace period for detached descendants found by sweep(), not only direct children.
     if (n) await new Promise((resolve) => setTimeout(resolve, 2100));
-    if ([...this.procs].some(([rid, r]) => (!owner || r.owner === owner) && (!id || id === "*" || id === rid))) throw new Error("Commands have not stopped yet; keep the lease reservation.");
+    // A busy small device can take longer to close a killed command. The host waits 15 s for this answer.
+    const left = () => [...this.procs].some(([rid, r]) => (!owner || r.owner === owner) && (!id || id === "*" || id === rid));
+    for (const until = Date.now() + 8000; left() && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (left()) throw new Error("Commands have not stopped yet; keep the lease reservation.");
     return n;
   }
 }

@@ -63,6 +63,22 @@ describe("worker resource admission", () => {
     const back = newWorker({ dir: w.dir }); ws.push(back); await back.client.start();
     await until(() => h.hub.workers()[0]!.online && h.hub.workers()[0]!.usage.reservedMemoryMb === 0);
   });
+  it("retries a release the connected worker could not finish, without a reconnect", async () => {
+    const { h } = await setup(7475, 300);
+    const lease = await h.hub.acquire("co", request("a"));
+    const call = h.hub.call.bind(h.hub);
+    let refused = 0;
+    const spy = vi.spyOn(h.hub, "call").mockImplementation((async (...a: Parameters<typeof call>) => {
+      if (a[1] === "cancel" && refused++ === 0) throw new Error("Commands have not stopped yet");
+      return call(...a);
+    }) as typeof call);
+    await h.hub.release("co", lease.id);
+    expect(h.hub.workers()[0]!.usage.shellLeases).toBe(1);
+    await until(() => h.hub.workers()[0]!.usage.shellLeases === 0, 5000, "the slot to be freed");
+    expect(h.hub.workers()[0]!.online).toBe(true);
+    spy.mockRestore();
+    await h.hub.acquire("co", request("b"));
+  });
   it("does not treat streamed output as fresh memory telemetry", async () => {
     let now = 1_000_000;
     const { h } = await setup(16384, 100_000, () => now);

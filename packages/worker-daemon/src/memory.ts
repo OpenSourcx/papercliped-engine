@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { freemem, totalmem } from "node:os";
 
@@ -10,6 +11,17 @@ export function parseMeminfo(text: string) {
   const availableMb = value("MemAvailable");
   const swapTotalMb = value("SwapTotal") ?? 0;
   return { totalMb, availableMb, swapTotalMb, swapUsedMb: Math.max(0, swapTotalMb - (value("SwapFree") ?? swapTotalMb)) };
+}
+
+/**
+ * Memory macOS can hand out, from `vm_stat`: free, speculative and inactive pages. It keeps the free list small on
+ * purpose, so free pages alone would make a healthy Mac look full.
+ */
+export function parseVmStat(text: string): number | null {
+  const page = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+  const pages = (name: string) => Number(new RegExp(`^Pages ${name}:\\s+(\\d+)\\.`, "m").exec(text)?.[1]);
+  const available = pages("free") + pages("inactive") + (pages("speculative") || 0);
+  return page && Number.isFinite(available) ? Math.floor((available * page) / 1048576) : null;
 }
 
 /** Also respect a container's physical-memory limit; swap limits are not RAM. */
@@ -27,6 +39,8 @@ export function memorySnapshot() {
       snapshot.totalMb = Math.floor(constrained / 1048576);
       if (available !== undefined && snapshot.availableMb !== null) snapshot.availableMb = Math.min(snapshot.availableMb, Math.floor(available / 1048576));
     }
+  } else if (process.platform === "darwin") {
+    try { snapshot.availableMb = parseVmStat(execFileSync("vm_stat", { encoding: "utf8", timeout: 2000 })); } catch { /* unknown */ }
   } else snapshot.availableMb = Math.floor(freemem() / 1048576);
   return snapshot;
 }

@@ -106,6 +106,8 @@ export class FabricHub {
   private readonly pending = new Map<string, PendingConn>();
   private readonly listeners = new Set<(event: string, data: unknown) => void>();
   private readonly hbMs: number;
+  /** Leases whose cancellation is in flight. */
+  private readonly stopping = new Set<string>();
   private readonly transports: () => Transport[];
   private sweepTimer: NodeJS.Timeout | null = null;
   private readonly unauthed = new Map<string, number>();
@@ -446,10 +448,7 @@ export class FabricHub {
     // Anything owed from while it was away.
     const owed = this.worker(rec.id)?.cleanup ?? [];
     for (const path of owed) void this.call(rec.id, "ws.remove", { path }).then(() => this.mutate((s) => { const w = s.workers[rec.id]; if (w) w.cleanup = w.cleanup.filter((p) => p !== path); })).catch(() => {});
-    for (const l of this.leases(rec.id).filter((l) => l.releasing)) {
-      if (l.state === "destroyed") void this.destroy(l.companyId, l.id);
-      else void this.finishRelease(l);
-    }
+    this.retryReleases(rec.id);
     return conn;
   }
 
@@ -766,7 +765,15 @@ export class FabricHub {
 
   private async killAll(workerId: string, owner?: string) {
     if (!this.conns.has(workerId)) return false;
-    return this.call(workerId, "cancel", { target: "*", owner }, 15_000).then(() => true, () => false);
+    if (owner) this.stopping.add(owner);
+    return this.call(workerId, "cancel", { target: "*", owner }, 15_000).then(() => true, () => false).finally(() => { if (owner) this.stopping.delete(owner); });
+  }
+
+  /** Asks again to stop what a released lease left running, so one failed cancel can't hold a slot until a reconnect. */
+  private retryReleases(workerId: string) {
+    for (const l of this.leases(workerId).filter((l) => l.releasing && !this.stopping.has(l.id))) {
+      void (l.state === "destroyed" ? this.destroy(l.companyId, l.id) : this.finishRelease(l)).catch(() => {});
+    }
   }
 
   private async finishRelease(l: LeaseRec) {
@@ -819,6 +826,7 @@ export class FabricHub {
     if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => {
       for (const c of [...this.conns.values()]) if (this.now() - c.lastFrame > this.hbMs * 3) { c.sock.terminate(); this.dropConn(c); }
+      for (const id of this.conns.keys()) this.retryReleases(id);
       this.expirePending();
     }, Math.max(1000, this.hbMs));
     this.sweepTimer.unref();
