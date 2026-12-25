@@ -85,6 +85,24 @@ describe("Paperclip environment harness", () => {
     assertEnvironmentEventOrder(h.environmentEvents, ["acquireLease", "releaseLease", "resumeLease", "execute", "stopLease", "destroyLease", "resumeLease", "destroyLease"]);
   });
 
+  it("gives no receipt while the commands are still stopping, and the normal one afterwards", async () => {
+    const { plugin, h } = harness();
+    await plugin.definition.setup(h.ctx);
+    const b = base(cfg({ reuseLease: false }), "env-stopping");
+    const lease = await h.acquireLease({ ...b, runId: "r", agentId: "a" });
+    const p = { ...b, providerLeaseId: lease.providerLeaseId };
+    try {
+      for (const how of ["conflict", "state"] as const) {
+        fc.stopping = how;
+        await expect(h.stopLease(p)).rejects.toThrow(/not confirmed/);
+        await expect(h.destroyLease(p)).rejects.toThrow(/not confirmed/);
+        await expect(h.releaseLease(p)).rejects.toThrow(/not confirmed/);
+      }
+    } finally { fc.stopping = null; }
+    expect(await h.stopLease(p)).toEqual({ providerLeaseId: lease.providerLeaseId, state: "stopped" });
+    expect(await h.destroyLease(p)).toEqual({ providerLeaseId: lease.providerLeaseId, state: "destroyed" });
+  });
+
   it("never asks the Fabric to touch a node: only lease paths are ever called", async () => {
     const { plugin, h } = harness();
     await plugin.definition.setup(h.ctx);

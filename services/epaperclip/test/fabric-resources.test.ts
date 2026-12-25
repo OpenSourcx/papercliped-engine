@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { adoptOnline, control, newWorker, startHost, until, type Host, type Worker } from "./fabric-harness.ts";
 const hs: Host[] = [], ws: Worker[] = [];
 afterEach(async () => { for (const w of ws.splice(0)) w.client.stop(); for (const h of hs.splice(0)) await h.close(); });
@@ -8,6 +10,20 @@ async function setup(memMb = 16384, hbMs = 3000, now?: () => number) {
   const id = await adoptOnline(h, w);
   return { h, w, id };
 }
+/** Makes the connected worker answer `cancel` the way older versions do: at once, with what is still running. */
+const olderWorker = (w: Worker) => {
+  const state = { left: 1 };
+  (w.client as unknown as { runner: { cancelAndWait: () => Promise<number> } }).runner.cancelAndWait = async () => state.left;
+  return state;
+};
+/** Fails the next `times` calls of one operation; the rest reach the worker. */
+const failing = (h: Host, op: string, times = 1) => {
+  const call = h.hub.call.bind(h.hub);
+  return vi.spyOn(h.hub, "call").mockImplementation((async (...a: Parameters<typeof call>) => {
+    if (a[1] === op && times-- > 0) throw new Error(`${op} failed`);
+    return call(...a);
+  }) as typeof call);
+};
 const request = (agentId: string, memoryMb = 512) => ({ agentId, runId: agentId, environmentId: "env", requirements: { memoryMb } });
 
 describe("worker resource admission", () => {
@@ -144,5 +160,131 @@ describe("worker resource admission", () => {
     await h.hub.call(lease.workerId, "ws.ensure", { path: lease.workspace });
     const probe = h.hub.probe("co", {});
     expect(probe.sel).toMatchObject({ ok: false, reasons: [{ reasons: ["fresh available-memory telemetry is required"] }] });
+  });
+  it("keeps the slot and the files until an older worker reports nothing left running", async () => {
+    const { h, w } = await setup(16384, 100_000);
+    const lease = await h.hub.acquire("co", request("a", 9000));
+    const worker = olderWorker(w);
+    const calls = vi.spyOn(h.hub, "call");
+    const destroying = h.hub.destroy("co", lease.id);
+    await until(() => calls.mock.calls.filter((c) => c[1] === "cancel").length >= 3, 5000, "repeated cancels");
+    expect(h.hub.workers()[0]!.usage).toMatchObject({ shellLeases: 1, reservedMemoryMb: 9000 });
+    expect(calls.mock.calls.some((c) => c[1] === "ws.remove")).toBe(false);
+    worker.left = 0;
+    expect(await destroying).toMatchObject({ state: "destroyed", releasing: false });
+    expect(calls.mock.calls.some((c) => c[1] === "ws.remove")).toBe(true);
+    expect(h.hub.workers()[0]!.usage).toMatchObject({ shellLeases: 0, reservedMemoryMb: 0 });
+  });
+  it("keeps the reservation when an older worker never reports that the commands ended", async () => {
+    const { h, w } = await setup(16384, 100_000);
+    const lease = await h.hub.acquire("co", request("a", 9000));
+    olderWorker(w);
+    const real = Date.now;
+    const calls = vi.spyOn(h.hub, "call");
+    const releasing = h.hub.release("co", lease.id);
+    await until(() => calls.mock.calls.length >= 2, 5000, "repeated cancels");
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + 16_000);
+    try { expect(await releasing).toMatchObject({ state: "released", releasing: true }); } finally { clock.mockRestore(); }
+    expect(h.hub.workers()[0]!.usage).toMatchObject({ shellLeases: 1, reservedMemoryMb: 9000 });
+  });
+  it("does not report an unconfirmed stop or destroy as done, and finishes the destroy by itself", async () => {
+    const { h } = await setup(16384, 300);
+    const token = h.hub.issueControlToken("co");
+    const lease = await h.hub.acquire("co", request("a"));
+    const act = (action: string) => control(h, token, `/control/v1/leases/${lease.id}/${action}`, {});
+    const spy = failing(h, "cancel", Infinity);
+    expect(await act("stop")).toMatchObject({ status: 409, json: { code: "still_stopping" } });
+    expect(await act("destroy")).toMatchObject({ status: 409, json: { code: "still_stopping" } });
+    expect(await act("stop")).toMatchObject({ status: 409, json: { code: "still_stopping" } });
+    expect(h.hub.workers()[0]!.usage.shellLeases).toBe(1);
+    spy.mockRestore();
+    await until(() => h.hub.leases().length === 0, 5000, "the sweep to finish the destroy");
+    expect(existsSync(lease.workspace)).toBe(false);
+    expect(await act("destroy")).toMatchObject({ status: 200, json: { state: "destroyed" } });
+  });
+  it("completes a destroy on a worker that was revoked", async () => {
+    const { h, w, id } = await setup();
+    const token = h.hub.issueControlToken("co");
+    const [a, b] = [await h.hub.acquire("co", request("a")), await h.hub.acquire("co", request("b"))];
+    olderWorker(w);
+    const pending = control(h, token, `/control/v1/leases/${a.id}/destroy`, {});
+    await until(() => h.hub.leases().some((l) => l.releasing), 5000, "a destroy in flight");
+    h.hub.revoke("tester", id);
+    expect(await pending).toMatchObject({ status: 200, json: { state: "destroyed" } });
+    expect(await control(h, token, `/control/v1/leases/${b.id}/destroy`, {})).toMatchObject({ status: 200, json: { state: "destroyed" } });
+    expect(h.hub.leases()).toHaveLength(0);
+  });
+  it("never lets a queued removal delete the files of a newer job", async () => {
+    const { h, w } = await setup(16384, 300);
+    const again = { ...request("a"), workspaceKey: "thread", reuse: true };
+    const first = await h.hub.acquire("co", again);
+    writeFileSync(join(first.workspace, "old.txt"), "old");
+    const spy = failing(h, "ws.remove");
+    // The commands have ended, so the lease is gone although its files are still to be removed.
+    expect(await h.hub.destroy("co", first.id)).toMatchObject({ state: "destroyed", releasing: false });
+    expect(h.hub.leases()).toHaveLength(0);
+    // While the worker stays connected the removal is tried again, and then the path is free.
+    const next = await until(() => h.hub.acquire("co", { ...again, runId: "a2" }).catch(() => null), 5000, "the workspace");
+    expect(next.workspace).toBe(first.workspace);
+    spy.mockRestore();
+    const file = join(next.workspace, "new.txt");
+    writeFileSync(file, "new");
+    w.client.stop();
+    await until(() => !h.hub.workers()[0]!.online);
+    const back = newWorker({ dir: w.dir }); ws.push(back); await back.client.start();
+    await until(() => h.hub.workers()[0]!.online);
+    await h.hub.call(next.workerId, "ws.ensure", { path: next.workspace, mode: "directory" });
+    expect(readFileSync(file, "utf8")).toBe("new");
+    expect(existsSync(join(next.workspace, "old.txt"))).toBe(false);
+  }, 15_000);
+  it("refuses a workspace, new or resumed, while its removal is owed", async () => {
+    const { h } = await setup(16384, 100_000);
+    const again = { ...request("a"), workspaceKey: "thread", reuse: true };
+    const older = await h.hub.acquire("co", again);
+    const newer = await h.hub.acquire("co", { ...again, runId: "a2" });
+    const spy = failing(h, "ws.remove");
+    await h.hub.destroy("co", newer.id);
+    spy.mockRestore();
+    await expect(h.hub.acquire("co", { ...again, runId: "a3" })).rejects.toMatchObject({ code: "no_capacity" });
+    await expect(h.hub.resume("co", older.id)).rejects.toMatchObject({ code: "no_capacity" });
+  });
+  it("keeps the files of a newer lease when an older one on the same workspace is destroyed", async () => {
+    const { h } = await setup();
+    const again = { ...request("a"), workspaceKey: "thread", reuse: true };
+    const older = await h.hub.acquire("co", again);
+    const newer = await h.hub.acquire("co", { ...again, runId: "a2" });
+    writeFileSync(join(newer.workspace, "new.txt"), "new");
+    await h.hub.destroy("co", older.id);
+    expect(existsSync(join(newer.workspace, "new.txt"))).toBe(true);
+    await h.hub.destroy("co", newer.id);
+    expect(existsSync(newer.workspace)).toBe(false);
+  });
+  it("drops a removal saved by an earlier version when a running lease already uses the path", async () => {
+    const { h, id } = await setup(16384, 300);
+    const lease = await h.hub.acquire("co", request("a"));
+    const stored = h.state.getSetting<any>("fabric");
+    stored.workers[id].cleanup = [lease.workspace];
+    h.state.setSetting("fabric", stored);
+    await until(() => h.hub.worker(id)!.cleanup.length === 0, 5000, "the owed removal to be dropped");
+    expect(existsSync(lease.workspace)).toBe(true);
+  });
+  it("releases and resumes a lease saved before reservations existed", async () => {
+    const { h } = await setup();
+    const lease = await h.hub.acquire("co", request("a"));
+    const stored = h.state.getSetting<any>("fabric");
+    delete stored.leases[lease.id].memoryMb;
+    delete stored.leases[lease.id].releasing;
+    h.state.setSetting("fabric", stored);
+    expect(await h.hub.release("co", lease.id)).toMatchObject({ state: "released", releasing: false });
+    expect(await h.hub.resume("co", lease.id)).toMatchObject({ state: "active", memoryMb: 512 });
+    expect(h.hub.workers()[0]!.usage).toMatchObject({ shellLeases: 1, reservedMemoryMb: 512 });
+  });
+  it("keeps an adopted worker's slots when it reports its hardware again", async () => {
+    const { h, id } = await setup(7475);
+    h.hub.updateWorker("tester", id, { shellSlots: 3 });
+    const seen = h.hub.auditList().events.filter((e) => e.action === "caps.update").length;
+    await h.hub.refresh(id);
+    await until(() => h.hub.auditList().events.filter((e) => e.action === "caps.update").length > seen);
+    expect(h.hub.worker(id)!.shellSlots).toBe(3);
   });
 });

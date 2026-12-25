@@ -349,14 +349,15 @@ describe("leases, workspaces and execution", () => {
     expect(again.json.code).toBe("offline");
     const r = await exec(h, token, l.json.leaseId, { command: "echo", args: ["x"] });
     expect(r.lines.at(-1)).toMatchObject({ ev: "error", code: "offline" });
-    // Destroy while offline is owed and done on reconnect.
+    // Nobody can confirm that its commands ended while it is offline: the destroy is owed, not done, until it reconnects.
     const gone = await control(h, token, `/control/v1/leases/${l.json.leaseId}/destroy`, {});
-    expect(gone.json.state).toBe("destroyed");
+    expect(gone).toMatchObject({ status: 409, json: { code: "still_stopping" } });
     expect(existsSync(l.json.workspace)).toBe(true);
     const back = newWorker({ dir: w.dir });
     workers.push(back);
     await back.client.start();
     await until(() => !existsSync(l.json.workspace), 8000, "owed removal done on reconnect");
+    expect((await control(h, token, `/control/v1/leases/${l.json.leaseId}/destroy`, {})).json.state).toBe("destroyed");
   });
 
   it("a lease survives a host restart", async () => {

@@ -11,6 +11,8 @@ export class FakeControl {
   worker = { id: "wrk_1", name: "orion", online: true };
   seq = 0;
   failProbe = false;
+  /** How stop and destroy answer while the commands have not ended: this host's 409, or a state that is not final. */
+  stopping: "conflict" | "state" | null = null;
   async start() {
     this.server = createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -32,6 +34,7 @@ export class FakeControl {
         if (!m) return send(404, { code: "not_found", error: "nf" });
         const l = this.leases.get(m[1]!);
         if (!l || l.state === "destroyed") return m[2] === "destroy" ? send(200, { state: "destroyed" }) : send(410, { code: "expired", error: "gone" });
+        if (this.stopping && (m[2] === "stop" || m[2] === "destroy")) return this.stopping === "conflict" ? send(409, { code: "still_stopping", error: "not confirmed" }) : send(200, { state: "stopping" });
         switch (m[2]) {
           case "resume": l.state = "active"; return send(200, { leaseId: m[1], workspace: l.workspace, workerId: "wrk_1" });
           case "workspace": return send(200, { cwd: l.workspace });

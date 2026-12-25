@@ -53,11 +53,15 @@ export function createRemoteWorkerPlugin(deps: ProviderDeps = {}) {
   }
   const control = (c: RemoteWorkerConfig) => new Control({ url: c.controlUrl, token: c.controlToken!, fetch: deps.fetch });
   const gone = (e: unknown) => e instanceof ControlError && (e.status === 404 || e.status === 410);
+  /** Confirm, never assume: a receipt means the commands have ended. */
+  const ended = (state: string, wanted: string[]) => {
+    if (!wanted.includes(state)) throw new Error(`The worker has not confirmed that this lease's commands ended (${state}).`);
+  };
 
   async function stopLease(params: PluginEnvironmentReleaseLeaseParams): Promise<PluginEnvironmentTerminationReceipt> {
     const id = params.providerLeaseId!;
     try {
-      await control(runtimeConfig(params.config)).stop(id);
+      ended((await control(runtimeConfig(params.config)).stop(id)).state, ["stopped", "destroyed"]);
     } catch (e) {
       if (!gone(e)) throw e; // a failed stop must throw, never fall back to deleting
     }
@@ -66,7 +70,7 @@ export function createRemoteWorkerPlugin(deps: ProviderDeps = {}) {
   async function destroyLease(params: PluginEnvironmentDestroyLeaseParams): Promise<PluginEnvironmentTerminationReceipt> {
     const id = params.providerLeaseId!;
     try {
-      await control(runtimeConfig(params.config)).destroy(id);
+      ended((await control(runtimeConfig(params.config)).destroy(id)).state, ["destroyed"]);
     } catch (e) {
       if (!gone(e)) throw e;
     }

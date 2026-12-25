@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
-import type { FabricHub, Sock } from "./hub.ts";
+import type { FabricHub, LeaseRec, Sock } from "./hub.ts";
 import { HttpError, readJson, sendJson } from "../http.ts";
 
 /**
@@ -28,6 +28,12 @@ export function workerListener(hub: FabricHub): Server {
 
 const bearer = (req: IncomingMessage) => /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
 const strs = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined);
+
+/** A stop or destroy is only reported as done when the worker has confirmed that the commands ended. */
+function ended(l: LeaseRec) {
+  if (l.releasing) throw new HttpError(409, "still_stopping", "The worker has not confirmed that this lease's commands ended. The host keeps trying; ask again.");
+  return l.state;
+}
 
 function requirements(v: unknown) {
   if (!v || typeof v !== "object") return undefined;
@@ -78,9 +84,9 @@ export function controlHandler(hub: FabricHub) {
         case "release":
           return sendJson(res, 200, { state: (await hub.release(company, id)).state });
         case "stop":
-          return sendJson(res, 200, { state: (await hub.stop(company, id)).state });
+          return sendJson(res, 200, { state: ended(await hub.stop(company, id)) });
         case "destroy":
-          return sendJson(res, 200, { state: (await hub.destroy(company, id)).state });
+          return sendJson(res, 200, { state: ended(await hub.destroy(company, id)) });
         case "exec": {
           hub.lease(company, id);
           res.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" });
