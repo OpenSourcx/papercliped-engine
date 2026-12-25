@@ -303,7 +303,7 @@ async function poll() {
     const where = projects === null ? 'jobs/' : `${projects.length} project${projects.length === 1 ? '' : 's'}`
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     status.innerHTML = `<span class="dot"></span><span class="where">${esc(where)} · </span>${time}${
-      viewer ? `<span class="viewer"> · ${esc(viewer.name || viewer.login)} via Tailscale</span>` : ''}`
+      viewer ? `<span class="viewer"> · ${viewer.github ? `@${esc(viewer.github)}` : `${esc(viewer.name || viewer.login)} via Tailscale`}</span>` : ''}`
   } catch (err) {
     status.className = 'status error'
     status.innerHTML = `<span class="dot"></span>${esc(err.message)}`

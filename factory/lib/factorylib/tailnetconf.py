@@ -2,15 +2,19 @@
 
     load(), save(cfg)
     viewer(headers, cfg)    the Tailscale user behind a request, if you allow them; else None
+    github_login(cfg, login)    their own GitHub account, when it is known; else ""
     refused_page(headers), self_serve_page()    what anyone else sees
 """
 
 import json
+import re
 
 from factorylib.machine import home
 
 CONFIG = home() / "tailnet.json"
-DEFAULTS = {"enabled": False, "port": 8701, "https_port": 8443, "allow": [], "actions": "allowed"}
+DEFAULTS = {"enabled": False, "port": 8701, "https_port": 8443, "allow": [], "actions": "allowed", "github": {},
+            "sign_in": "optional"}
+GITHUB_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 
 def load():
@@ -21,6 +25,10 @@ def load():
     cfg = dict(DEFAULTS)
     cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
     cfg["allow"] = [str(a).strip() for a in cfg.get("allow") or [] if str(a).strip()]
+    links = cfg["github"] if isinstance(cfg["github"], dict) else {}
+    cfg["github"] = {str(k).strip().lower(): v for k, v in links.items() if isinstance(v, str) and GITHUB_NAME.fullmatch(v)}
+    # required: a phone shows nothing until its person signs in with GitHub. Anything but a plain "optional" is that.
+    cfg["sign_in"] = "optional" if cfg["sign_in"] == "optional" else "required"
     return cfg
 
 
@@ -42,6 +50,15 @@ def viewer(headers, cfg):
     if "*" not in allow and login.lower() not in allow:
         return None
     return {"login": login, "name": (headers.get("Tailscale-User-Name") or "").strip() or login}
+
+
+def github_login(cfg, login):
+    """The GitHub account of a Tailscale user: the one you linked, or the one they sign in to
+    Tailscale with (Tailscale names those people name@github). Anyone else's isn't known: ""."""
+    login = login.strip().lower()
+    name, _, provider = login.rpartition("@")
+    own = name if provider == "github" and GITHUB_NAME.fullmatch(name) else ""
+    return cfg["github"].get(login) or own
 
 
 def refused_page(headers):

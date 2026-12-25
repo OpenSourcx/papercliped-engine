@@ -21,6 +21,19 @@ Usage:
                         on your tailnet
   factory/plugins/tailnet deny LOGIN
                         take a user off the list
+  factory/plugins/tailnet link LOGIN GITHUB-NAME
+                        say which GitHub account is theirs. A project whose config.json
+                        accept.roles is set checks that account when they press Accept.
+                        Someone who signs in to Tailscale with GitHub needs no link
+  factory/plugins/tailnet unlink LOGIN
+                        forget it
+  factory/plugins/tailnet sign-in required|optional
+                        required: a phone shows nothing until its person signs in with GitHub
+                        there, once per device. optional (the default): it only offers to
+  factory/plugins/tailnet devices
+                        which phones and other devices are signed in, and as whom
+  factory/plugins/tailnet sign-out LOGIN
+                        sign out every device of this Tailscale user, if one is lost
   factory/plugins/tailnet actions on|off
                         let the people you allowed by name answer jobs that wait on
                         you (accept, reject, reply) from the phone (on, the default),
@@ -46,9 +59,11 @@ Settings live in ~/.factory/tailnet.json (FACTORY_HOME moves it).
 """
 
 import json
+import time
 
+from factorylib import githubsignin
 from factorylib.servemode import machine
-from factorylib.tailnetconf import CONFIG, load, save
+from factorylib.tailnetconf import CONFIG, GITHUB_NAME, github_login, load, save
 from factorylib.tailnetlink import remove_route
 from factorylib.tailscale import ask_tailscale, die, funnel_on, me, port_open, tailscale_bin
 
@@ -112,6 +127,9 @@ def cmd_status():
     cfg = load()
     print(f"plugin:   {'on' if cfg['enabled'] else 'off'}   ({CONFIG})")
     print(f"allowed:  {', '.join(cfg['allow']) or 'nobody yet'}")
+    known = [f"{a} is @{github_login(cfg, a)}" for a in cfg["allow"] if github_login(cfg, a)]
+    print(f"github:   {', '.join(known) or 'no account known (factory/plugins/tailnet link)'}")
+    print(f"sign-in:  {cfg['sign_in']}, {len(githubsignin.devices())} device(s) signed in with GitHub")
     print(f"answers:  {'off, the phone is read only' if cfg['actions'] == 'off' else 'on for the people allowed by name'}")
     print(f"board:    127.0.0.1:{cfg['port']} {'listening' if port_open(cfg['port']) else 'not listening (start factory/bin/board)'}")
     mode = machine()["serve"]
@@ -142,10 +160,42 @@ def cmd_allow(login, add=True):
             cfg["allow"].append(login)
     else:
         cfg["allow"] = [a for a in cfg["allow"] if a.lower() != low]
+        cfg["github"].pop(low, None)
+        githubsignin.forget(low)
     save(cfg)
     print(f"allowed: {', '.join(cfg['allow']) or 'nobody'}")
     if add and login == "*":
         print("Everyone signed in to your tailnet can now see the board (tagged devices still can't).")
+
+
+def cmd_link(login, name):
+    cfg = load()
+    low = login.strip().lower()
+    if name is None:
+        cfg["github"].pop(low, None)
+    else:
+        name = name.removeprefix("@")
+        if low not in {a.lower() for a in cfg["allow"] if a != "*"}:
+            die(f"{login} isn't allowed by name; first: factory/plugins/tailnet allow {login}")
+        if not GITHUB_NAME.fullmatch(name):
+            die(f"{name!r} isn't a GitHub account's name")
+        cfg["github"][low] = name
+    save(cfg)
+    known = github_login(cfg, login)
+    print(f"{login} is @{known} on GitHub" if known else f"{login} has no GitHub account here")
+
+
+def cmd_sign_in(mode):
+    save({**load(), "sign_in": mode})
+    print("phone: asks everyone to sign in with GitHub, once per device" if mode == "required"
+          else "phone: offers to sign in with GitHub, and works without")
+
+
+def cmd_devices():
+    for d in githubsignin.devices():
+        print(f"@{d['login']}  as {d['person']}  since {time.strftime('%Y-%m-%d', time.localtime(d['at']))}  {d.get('device', '')}")
+    if not githubsignin.devices():
+        print("no device is signed in")
 
 
 def main(argv):
@@ -176,8 +226,22 @@ def main(argv):
         save(cfg)
         print("phone: people you allowed by name can answer jobs" if rest[0] == "on" else "phone: read only")
         return
+    if cmd == "sign-in":
+        if rest not in (["required"], ["optional"]):
+            die("usage: factory/plugins/tailnet sign-in required|optional")
+        return cmd_sign_in(rest[0])
+    if cmd == "devices":
+        return cmd_devices()
+    if cmd == "sign-out":
+        if len(rest) != 1:
+            die("usage: factory/plugins/tailnet sign-out LOGIN")
+        return print(f"signed out {githubsignin.forget(rest[0])} device(s) of {rest[0]}")
     if cmd in {"allow", "deny"}:
         if len(rest) != 1:
             die(f"usage: factory/plugins/tailnet {cmd} LOGIN")
         return cmd_allow(rest[0], add=cmd == "allow")
+    if cmd in {"link", "unlink"}:
+        if len(rest) != (2 if cmd == "link" else 1):
+            die(f"usage: factory/plugins/tailnet {cmd} LOGIN" + (" GITHUB-NAME" if cmd == "link" else ""))
+        return cmd_link(rest[0], rest[1] if cmd == "link" else None)
     die(f"unknown command {cmd!r}\n\n{__doc__.strip()}")

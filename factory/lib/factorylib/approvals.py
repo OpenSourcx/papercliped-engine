@@ -14,7 +14,7 @@ import re
 import stat
 from pathlib import Path
 
-from factorylib import delivery_store, group_delivery, groupstore, isolate, reviewed, verdicts
+from factorylib import cli, delivery_store, group_delivery, groupstore, isolate, reviewed, verdicts
 from factorylib.files import read_json, write
 from factorylib.agentfiles import header
 from factorylib.clock import now
@@ -257,8 +257,10 @@ def not_accepted(job, head):
 
 
 def actor():
-    """Who acted: you, or the Tailscale user the phone board names."""
+    """Who acted: you, the person who signed in to the board with GitHub, or the Tailscale user it names."""
     via = os.environ.get("FACTORY_ACTOR", "").strip()
+    if via and os.environ.get("FACTORY_ACTOR_GITHUB_ID") and cli.started_by_board():
+        return f"@{os.environ['FACTORY_ACTOR_GITHUB']} (signed in with GitHub on the board)"
     return f"@{operator()}" + (f" (on the board, as {via})" if via else "")
 
 

@@ -5,6 +5,7 @@ chimeOn = soundState()
 renderChime()
 
 $('gear').addEventListener('click', () => openSettings())
+$('signin').addEventListener('click', signInOrOut)
 window.addEventListener('beforeunload', (e) => { if ($('settings').classList.contains('on') && dirty()) e.preventDefault() })
 
 wide.addEventListener('change', () => { lastRender = ''; render() })

@@ -18,7 +18,7 @@ from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from factorylib import routes_composio, routes_jobs, routes_library, routes_memory, routes_settings, tailnetlink
+from factorylib import routes_composio, routes_jobs, routes_library, routes_memory, routes_settings, routes_signin, tailnetlink
 from factorylib.boardaccess import Door, OWNER
 from factorylib.boardrequest import Answer, Page, Request, Route
 from factorylib.install import HERE
@@ -26,10 +26,11 @@ from factorylib.jobactions import ActionError
 from factorylib.memaccess import AccessError
 from factorylib.settingsfile import SettingsError
 
-ROUTES = [*routes_jobs.ROUTES, *routes_library.ROUTES, *routes_memory.ROUTES, *routes_settings.ROUTES, *routes_composio.ROUTES]
+ROUTES = [*routes_jobs.ROUTES, *routes_library.ROUTES, *routes_memory.ROUTES, *routes_settings.ROUTES, *routes_composio.ROUTES,
+          *routes_signin.ROUTES]
 PAGES = {"/": "dashboard.html", "/dashboard.html": "dashboard.html", "/index.html": "dashboard.html",
          "/graph": "graph.html", "/graph.html": "graph.html",
-         "/skills": "library.html"}
+         "/skills": "library.html", "/signin": "signin.html"}
 PARTS = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 NOWHERE = "/nonexistent"
 
@@ -71,22 +72,24 @@ def make_handler(board, phone=False):
         def log_message(self, *args):
             pass
 
-        def send_bytes(self, status, ctype, body):
+        def send_bytes(self, status, ctype, body, headers=()):
             self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def send_json(self, status, data):
-            self.send_bytes(status, "application/json", json.dumps(data).encode())
+        def send_json(self, status, data, headers=()):
+            self.send_bytes(status, "application/json", json.dumps(data).encode(), headers)
 
         def send(self, answer):
             if isinstance(answer, Page):
                 self.send_bytes(answer.status, "text/html; charset=utf-8", answer.html)
             elif isinstance(answer, Answer):
-                self.send_json(answer.status, answer.data)
+                self.send_json(answer.status, answer.data, answer.headers)
             else:
                 self.send_json(200, answer)
 

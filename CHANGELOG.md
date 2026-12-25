@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update the separately licensed Software Factory tooling to v2.5.0. A maintainer who accepts from a phone is checked under their own GitHub account, slow merge rechecks finish, and the Factory board can run as a service. The tracked configuration is unchanged.
 - Update the separately licensed Software Factory tooling to v2.3.0. Only the reviewed commit of a pull request can merge, only an admin or maintainer can accept it, and Factory waits for the `checks`, `governance` and `deploy-simulation` checks first. Models, providers and other settings in the tracked configuration are unchanged.
 
 ## 1.0.3

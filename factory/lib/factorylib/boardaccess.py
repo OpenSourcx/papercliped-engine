@@ -7,6 +7,7 @@
 Each route says who may use it:
 
     VIEWER   whoever the door let in
+    SIGNIN   a phone the door knows, signing in with GitHub or out: allowed before anything else is
     ANSWERS  may answer a job that waits on you: the page on this computer, or a phone whose login
              you allowed by name (not `*`), unless `tailnet actions off` keeps phones read only
     OWNER    this computer, under one of its own names. A change must also come from the board's page:
@@ -14,18 +15,23 @@ Each route says who may use it:
     RUNNER   a runner this board started, by the secret the board gave it
     AGENT    an agent, by the capability its runner got for one job step
 
+With `tailnet sign-in required`, a phone sees only the sign-in page until its person has signed in with
+GitHub on that device. The allow list still says who may knock; GitHub says who they are.
+
 Runners and agents are on this computer and never in a web page.
 """
 
 import secrets
 from urllib.parse import urlsplit
 
-from factorylib import tailnetconf
+from factorylib import githubsignin, tailnetconf
 from factorylib.boardrequest import Answer, Page
+from factorylib.install import HERE
 from factorylib.memorybroker import BROKER
 from factorylib.servemode import machine
 
-VIEWER, ANSWERS, OWNER, RUNNER, AGENT = "viewer", "answers", "owner", "runner", "agent"
+VIEWER, SIGNIN, ANSWERS, OWNER, RUNNER, AGENT = "viewer", "signin", "answers", "owner", "runner", "agent"
+SIGNIN_PATHS = {"/signin", "/api/signin", "/api/signin/check"}
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 SELF_SERVE = ("This machine is in self-serve mode: its board opens only on the machine itself. "
@@ -47,11 +53,23 @@ class Door:
                 else Page(403, tailnetconf.self_serve_page())
         cfg = tailnetconf.load()
         request.viewer = tailnetconf.viewer(request.headers, cfg) if cfg["enabled"] else None
-        return None if request.viewer else Page(403, tailnetconf.refused_page(request.headers))
+        if not request.viewer:
+            return Page(403, tailnetconf.refused_page(request.headers))
+        account = githubsignin.signed_in(request.viewer["login"].lower(), request.headers.get("Cookie"))
+        if account:
+            request.viewer.update(github=account["login"], github_id=account["id"])
+        elif cfg["sign_in"] != "optional" and request.path not in SIGNIN_PATHS:
+            return Answer(401, {"error": "sign in with GitHub first: reload the board"}) if request.path.startswith("/api/") \
+                else Page(401, (HERE.factory / "signin.html").read_bytes())
+        return None
 
     def refuse(self, who, request):
         if who == VIEWER:
             return None
+        if who == SIGNIN:
+            if not self.phone:
+                return Answer(403, {"error": "this computer's own board needs no sign-in"})
+            return None if self.same_origin(request) else Answer(403, {"error": "sign in from the board's own page"})
         if who == ANSWERS:
             ok = self.can_answer(request) and self.same_origin(request) and self.has_token(request)
             return None if ok else Answer(403, {"error": "you can't answer jobs from here"})
@@ -102,4 +120,5 @@ class Door:
     def session(self, request):
         """What this page may do, and the token it needs to do it."""
         local, answers = self.local(request), self.can_answer(request)
-        return {"settings": local, "actions": answers, "token": self.token if local or answers else None}
+        return {"settings": local, "actions": answers, "token": self.token if local or answers else None,
+                "sign_in": self.phone, "github": (request.viewer or {}).get("github")}
