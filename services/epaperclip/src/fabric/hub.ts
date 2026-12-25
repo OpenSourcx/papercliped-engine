@@ -867,19 +867,18 @@ export class FabricHub {
     // Do not free a slot or remove live files until the worker reports nothing left. A revoked worker never can: it cannot reconnect.
     const adopted = () => this.worker(l.workerId)?.state === "adopted";
     if (!await this.stopCommands(l) && adopted()) return { ...done, releasing: true };
-    const mine = this.mutate((s) => {
-      if (!s.leases[id]) return false;
-      delete s.leases[id];
+    this.mutate((s) => {
+      if (!s.leases[id]) return;
       // A later lease on the same kept workspace owns the files now, and nothing is removed under commands that may still run.
       // Whichever of those leases is destroyed last removes the files.
-      const taken = Object.values(s.leases).some((x) => x.workerId === l.workerId && x.workspace === l.workspace && (x.state === "active" || x.releasing || x.createdAt > l.createdAt));
+      const taken = Object.values(s.leases).some((x) => x.id !== id && x.workerId === l.workerId && x.workspace === l.workspace && (x.state === "active" || x.releasing || x.createdAt > l.createdAt));
       const w = s.workers[l.workerId];
       // Owed before it is tried, so a failure or a restart can't lose the removal or hand the path to a new lease.
       if (!taken && w?.state === "adopted" && !w.cleanup.includes(l.workspace)) w.cleanup.push(l.workspace);
-      return true;
     });
-    if (!mine) return done;
+    // The lease stays listed until the removal was tried, so nobody sees it gone, or is told so, while its files are being deleted.
     if (this.worker(l.workerId)?.cleanup.includes(l.workspace)) await this.removeOwed(l.workerId, l.workspace);
+    if (!this.mutate((s) => !!s.leases[id] && delete s.leases[id])) return done;
     this.audit("provider", "lease.destroy", l.workerId, id);
     this.emit("lease", { id });
     return done;

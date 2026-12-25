@@ -202,6 +202,27 @@ describe("worker resource admission", () => {
     expect(existsSync(lease.workspace)).toBe(false);
     expect(await act("destroy")).toMatchObject({ status: 200, json: { state: "destroyed" } });
   });
+  it("does not report a lease as destroyed while its files are still being removed", async () => {
+    const { h } = await setup(16384, 100_000);
+    const token = h.hub.issueControlToken("co");
+    const lease = await h.hub.acquire("co", request("a"));
+    const destroy = () => control(h, token, `/control/v1/leases/${lease.id}/destroy`, {}).then((r) => ({ ...r, files: existsSync(lease.workspace) }));
+    const call = h.hub.call.bind(h.hub);
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    const spy = vi.spyOn(h.hub, "call").mockImplementation((async (...a: Parameters<typeof call>) => { if (a[1] === "ws.remove") await held; return call(...a); }) as typeof call);
+    const first = destroy();
+    await until(() => spy.mock.calls.some((c) => c[1] === "ws.remove"), 5000, "the removal to start");
+    expect(existsSync(lease.workspace)).toBe(true);
+    expect(h.hub.leases()).toMatchObject([{ id: lease.id, state: "destroyed", releasing: true }]);
+    // Asking again waits for the same removal instead of finding no lease.
+    const again = destroy();
+    expect(await Promise.race([again, new Promise((r) => setTimeout(() => r("waiting"), 500))])).toBe("waiting");
+    go();
+    for (const r of [await first, await again]) expect(r).toMatchObject({ status: 200, json: { state: "destroyed" }, files: false });
+    expect(h.hub.leases()).toHaveLength(0);
+    expect(h.hub.worker(lease.workerId)!.cleanup).toEqual([]);
+  });
   it("completes a destroy on a worker that was revoked", async () => {
     const { h, w, id } = await setup();
     const token = h.hub.issueControlToken("co");
