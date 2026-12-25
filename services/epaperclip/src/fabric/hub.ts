@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { LIMITS, ServerHandshake, fingerprint, generateIdentity, select, sha256hex, verificationString, newPairingSecret, encodePairing, recommendModels, usableMemory, type Candidate, type Capabilities, type Heartbeat, type Identity, type Requirements, type Transport, endpointsFor, type SchedRequest } from "@papercliped-engine/worker-fabric";
 import type { StateStore } from "../state.ts";
 import { HttpError } from "../http.ts";
-import { reservationMb, requirementErrors, validCapabilities, validLoadedModels, workerLimits } from "@papercliped-engine/worker-fabric";
+import { modelErrors, reservationMb, requirementErrors, validCapabilities, validLoadedModels, workerLimits } from "@papercliped-engine/worker-fabric";
 
 /**
  * The Worker Fabric hub: the durable registry of adopted workers and everything the host decides about them. It owns
@@ -116,6 +116,7 @@ export class FabricHub {
   private readonly stopping = new Map<string, Promise<boolean>>();
   /** Workspace removals in flight, by worker and path. */
   private readonly removing = new Map<string, Promise<void>>();
+  private readonly resuming = new Map<string, Promise<LeaseRec>>();
   private readonly transports: () => Transport[];
   private sweepTimer: NodeJS.Timeout | null = null;
   private readonly unauthed = new Map<string, number>();
@@ -720,8 +721,21 @@ export class FabricHub {
     this.mutate((s) => { if (s.leases[id]) Object.assign(s.leases[id]!, patch); });
   }
 
-  async resume(companyId: string, id: string): Promise<LeaseRec> {
-    const l = this.lease(companyId, id);
+  /** Takes a kept lease back. Requests that overlap share one outcome, so a failed one can't deactivate a lease another was given. */
+  async resume(companyId: string, id: string, o: { requirements?: Requirements; needsInference?: boolean } = {}): Promise<LeaseRec> {
+    this.lease(companyId, id);
+    const busy = this.resuming.get(id);
+    if (busy) return busy;
+    const run = this.reactivate(companyId, id, o).finally(() => this.resuming.delete(id));
+    this.resuming.set(id, run);
+    return run;
+  }
+  private async reactivate(companyId: string, id: string, o: { requirements?: Requirements; needsInference?: boolean }): Promise<LeaseRec> {
+    const saved = this.lease(companyId, id);
+    const invalid = requirementErrors(o.requirements);
+    if (invalid.length) throw new HttpError(400, "bad_request", invalid.join(", "));
+    // The environment as it is now decides. Leases from before requirements were saved have no other source for them.
+    const l: LeaseRec = o.requirements ? { ...saved, requirements: o.requirements, needsInference: !!o.needsInference || !!o.requirements.localModel, memoryMb: reservationMb({ companyId, ...o }) } : saved;
     const previous = l.state;
     const w = this.worker(l.workerId);
     if (l.state === "destroyed" || !w || w.state !== "adopted") throw new HttpError(410, "expired", "That lease is gone.");
@@ -733,7 +747,14 @@ export class FabricHub {
       const c = this.candidate(w, Object.values(s.leases));
       const sel = select([c], { companyId, requirements: { ...l.requirements, memoryMb: leaseMemoryMb(l) }, needsInference: l.needsInference });
       if (!sel.ok) throw new HttpError(409, sel.code, sel.reasons.flatMap((r) => r.reasons).join(", "));
-      this.setLease(id, { state: "active", memoryMb: leaseMemoryMb(l) });
+      this.setLease(id, { state: "active", memoryMb: leaseMemoryMb(l), requirements: l.requirements, needsInference: l.needsInference });
+    } else if (l.requirements?.localModel) {
+      // It already holds its slot and memory, but the model may have changed since it was admitted.
+      const caps = reported(w);
+      const why = caps ? modelErrors(caps, l.requirements.localModel) : ["capabilities not reported yet"];
+      if (why.length) throw new HttpError(409, "no_match", why.join(", "));
+      // Charge a lease saved without its requirements what the model really needs.
+      if (!saved.requirements) this.setLease(id, { requirements: l.requirements, needsInference: true });
     }
     try { await this.call(l.workerId, "ws.ensure", { path: l.workspace, mode: "directory" }); }
     catch (e) { if (previous !== "active" && this.read().leases[id]?.state === "active") this.setLease(id, { state: previous }); throw e; }
@@ -849,8 +870,10 @@ export class FabricHub {
   async stop(companyId: string, id: string): Promise<LeaseRec> {
     const l = this.lease(companyId, id);
     if (l.state === "destroyed") return this.destroy(companyId, id);
-    this.setLease(id, { state: "stopped", releasing: true, releasedAt: this.now() });
-    await this.finishRelease(l);
+    // Once confirmed it stays confirmed: such a lease admits no command, so an offline worker must not reopen the question.
+    const confirmed = l.state !== "active" && l.releasing === false;
+    this.setLease(id, { state: "stopped", releasing: !confirmed, releasedAt: this.now() });
+    if (!confirmed) await this.finishRelease(l);
     this.audit("provider", "lease.stop", l.workerId, id);
     this.emit("lease", { id });
     return this.lease(companyId, id);
@@ -862,11 +885,13 @@ export class FabricHub {
   async destroy(companyId: string, id: string): Promise<LeaseRec> {
     const l = this.read().leases[id];
     if (!l || l.companyId !== companyId) return { id, workerId: "", companyId, agentId: "", runId: "", environmentId: "", workspace: "", state: "destroyed", needsInference: false, createdAt: 0 };
+    // An offline worker can't take back an earlier confirmation; one that is online is asked again.
+    const settled = () => l.state !== "active" && l.releasing === false && !this.online(l.workerId);
     this.setLease(id, { state: "destroyed", releasing: true });
     const done: LeaseRec = { ...l, state: "destroyed", releasing: false };
     // Do not free a slot or remove live files until the worker reports nothing left. A revoked worker never can: it cannot reconnect.
     const adopted = () => this.worker(l.workerId)?.state === "adopted";
-    if (!await this.stopCommands(l) && adopted()) return { ...done, releasing: true };
+    if (!await this.stopCommands(l) && adopted() && !settled()) return { ...done, releasing: true };
     this.mutate((s) => {
       if (!s.leases[id]) return;
       // A later lease on the same kept workspace owns the files now, and nothing is removed under commands that may still run.

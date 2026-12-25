@@ -223,6 +223,72 @@ describe("worker resource admission", () => {
     expect(h.hub.leases()).toHaveLength(0);
     expect(h.hub.worker(lease.workerId)!.cleanup).toEqual([]);
   });
+  it.each(["stop", "release"] as const)("keeps a confirmed %s confirmed when the worker goes offline", async (first) => {
+    const { h, w } = await setup(16384, 100_000);
+    const lease = await h.hub.acquire("co", request("a", 9000));
+    expect(await h.hub[first]("co", lease.id)).toMatchObject({ releasing: false });
+    w.client.stop();
+    await until(() => !h.hub.workers()[0]!.online);
+    expect(await h.hub.stop("co", lease.id)).toMatchObject({ state: "stopped", releasing: false });
+    expect(h.hub.workers()[0]!.usage).toMatchObject({ shellLeases: 0, reservedMemoryMb: 0 });
+    expect(await h.hub.destroy("co", lease.id)).toMatchObject({ state: "destroyed", releasing: false });
+    expect(h.hub.leases()).toHaveLength(0);
+    // The files are still owed, so nobody else gets the path.
+    expect(Object.values(h.state.getSetting<any>("fabric").workers as Record<string, { cleanup: string[] }>)[0]!.cleanup).toEqual([lease.workspace]);
+  });
+  it("still asks the worker when a stopped lease was never confirmed", async () => {
+    const { h, w } = await setup(16384, 100_000);
+    const lease = await h.hub.acquire("co", request("a"));
+    await h.hub.stop("co", lease.id);
+    const stored = h.state.getSetting<any>("fabric");
+    delete stored.leases[lease.id].releasing;
+    h.state.setSetting("fabric", stored);
+    w.client.stop();
+    await until(() => !h.hub.workers()[0]!.online);
+    expect(await h.hub.stop("co", lease.id)).toMatchObject({ releasing: true });
+  });
+  it("gives overlapping resumes one outcome, never a lease that is no longer active", async () => {
+    const { h } = await setup(16384, 100_000);
+    const lease = await h.hub.acquire("co", request("a"));
+    await h.hub.release("co", lease.id);
+    failing(h, "ws.ensure");
+    const results = await Promise.allSettled([h.hub.resume("co", lease.id), h.hub.resume("co", lease.id)]);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(await h.hub.resume("co", lease.id)).toMatchObject({ state: "active" });
+  });
+  describe("taking a kept lease back for a local model", () => {
+    const model = "qwen2.5-coder:3b";
+    const local = async (passed: boolean) => {
+      const h = await startHost({ hbMs: 100_000 }); hs.push(h);
+      const w = newWorker({ caps: { tools: { git: "2", aider: "1" }, execution: { user: "w", uid: 1, shellSlots: 1, reserveMemoryMb: 1024 }, inference: { runtime: "ollama", url: "http://127.0.0.1:1", maxContext: 4096, models: [{ name: model, digest: "d" }], qualifications: [{ suite: "slug-v1", model, digest: "d", aiderVersion: "1", executedAs: "1:w", maxContext: 4096, passed, testedAt: 1 }] } } }); ws.push(w);
+      const c = w.files.config(); c.inference.gatePort = 0; w.files.saveConfig(c);
+      const id = await adoptOnline(h, w);
+      const resume = (lease: string, requirements?: object) => control(h, h.hub.issueControlToken("co"), `/control/v1/leases/${lease}/resume`, { requirements });
+      const change = (fn: (s: any) => void) => { const s = h.state.getSetting<any>("fabric"); fn(s); h.state.setSetting("fabric", s); };
+      return { h, id, resume, change };
+    };
+    it.each(["active", "released"])("applies the environment's requirements to an %s lease saved without any", async (state) => {
+      const { h, resume, change } = await local(false);
+      const lease = await h.hub.acquire("co", { ...request("a"), requirements: {} });
+      if (state === "released") await h.hub.release("co", lease.id);
+      change((s) => { delete s.leases[lease.id].requirements; delete s.leases[lease.id].memoryMb; });
+      expect(await resume(lease.id, { localModel: model })).toMatchObject({ status: 409, json: { error: expect.stringContaining("no passing coding qualification") } });
+      expect(h.hub.leases()[0]!.state).toBe(state);
+      change((s) => { for (const w of Object.values<any>(s.workers)) w.capabilities.inference.qualifications[0].passed = true; });
+      expect(await resume(lease.id, { localModel: model })).toMatchObject({ status: 200 });
+      expect(h.hub.workers()[0]!.usage.reservedMemoryMb).toBe(3072);
+      expect(existsSync(lease.workspace)).toBe(true);
+    });
+    it("refuses an active lease whose model no longer has a pass, until the environment is changed", async () => {
+      const { h, id, resume, change } = await local(true);
+      const lease = await h.hub.acquire("co", { ...request("a"), requirements: { localModel: model } });
+      expect(await resume(lease.id)).toMatchObject({ status: 200 });
+      change((s) => { s.workers[id].capabilities.inference.models[0].digest = "new"; });
+      expect(await resume(lease.id)).toMatchObject({ status: 409 });
+      expect(await resume(lease.id, { localModel: "llama3.1:8b" })).toMatchObject({ status: 409, json: { error: expect.stringMatching(/choose qwen.* or clear the local model in the environment/) } });
+      expect(await resume(lease.id, {})).toMatchObject({ status: 200 });
+    });
+  });
   it("completes a destroy on a worker that was revoked", async () => {
     const { h, w, id } = await setup();
     const token = h.hub.issueControlToken("co");

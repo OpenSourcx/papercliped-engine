@@ -63,6 +63,21 @@ export function requirementErrors(req: Requirements = {}): string[] {
   });
 }
 
+/** Why a worker may not run a local model: it must be installed, supported, and have passed the coding check as it is now. */
+export function modelErrors(c: Capabilities, name?: string): string[] {
+  if (!name) return [];
+  const why: string[] = [];
+  if (!(c.inference?.models ?? []).some((m) => m.name === name)) why.push(`model ${name} is not installed`);
+  if (!codingProfile(name)) why.push(`model ${name} cannot be checked by this version; choose ${Object.keys(CODING_PROFILES).join(", ")} or clear the local model in the environment`);
+  else {
+    const model = c.inference?.models.find((m) => m.name === name);
+    const context = Math.min(c.inference?.maxContext ?? 4096, codingProfile(name)?.maxContext ?? Infinity);
+    const qualified = c.inference?.qualifications?.some((q) => q.suite === "slug-v1" && q.passed && q.model === model?.name && !!model.digest && q.digest === model.digest && q.aiderVersion === c.tools.aider && c.execution && q.executedAs === `${c.execution.uid}:${c.execution.user}` && q.maxContext === context);
+    if (!qualified) why.push(`model ${name} has no passing coding qualification for this worker account and context`);
+  }
+  return why;
+}
+
 export function rejections(w: Candidate, r: SchedRequest): string[] {
   const why: string[] = [];
   if (w.state !== "adopted") why.push(`not adopted (${w.state})`);
@@ -81,14 +96,7 @@ export function rejections(w: Candidate, r: SchedRequest): string[] {
   if (c) {
     for (const t of req.tools ?? []) if (!c.tools[t]) why.push(`missing tool ${t}`);
     if (req.gpu && !c.gpu.present) why.push("no GPU");
-    if (req.localModel && !(c.inference?.models ?? []).some((m) => m.name === req.localModel)) why.push(`model ${req.localModel} is not installed`);
-    if (req.localModel && !codingProfile(req.localModel)) why.push(`model ${req.localModel} cannot be checked by this version; choose ${Object.keys(CODING_PROFILES).join(", ")} or clear the local model`);
-    else if (req.localModel) {
-      const model = c.inference?.models.find((m) => m.name === req.localModel);
-      const context = Math.min(c.inference?.maxContext ?? 4096, codingProfile(req.localModel)?.maxContext ?? Infinity);
-      const qualified = c.inference?.qualifications?.some((q) => q.suite === "slug-v1" && q.passed && q.model === model?.name && !!model.digest && q.digest === model.digest && q.aiderVersion === c.tools.aider && c.execution && q.executedAs === `${c.execution.uid}:${c.execution.user}` && q.maxContext === context);
-      if (!qualified) why.push(`model ${req.localModel} has no passing coding qualification for this worker account and context`);
-    }
+    why.push(...modelErrors(c, req.localModel));
   } else if (req.arch || req.tools?.length || req.gpu || req.localModel) why.push("capabilities not reported yet");
   const reserve = c ? workerLimits(c).reserveMemoryMb : 1024;
   const budget = reservationMb(r);

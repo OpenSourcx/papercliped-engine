@@ -7,6 +7,7 @@ export class FakeControl {
   url = "";
   token = "fct_testtoken";
   paths: string[] = [];
+  resumed: unknown = null;
   leases = new Map<string, { workspace: string; state: string; agentId: string }>();
   worker = { id: "wrk_1", name: "orion", online: true };
   seq = 0;
@@ -36,7 +37,7 @@ export class FakeControl {
         if (!l || l.state === "destroyed") return m[2] === "destroy" ? send(200, { state: "destroyed" }) : send(410, { code: "expired", error: "gone" });
         if (this.stopping && (m[2] === "stop" || m[2] === "destroy")) return this.stopping === "conflict" ? send(409, { code: "still_stopping", error: "not confirmed" }) : send(200, { state: "stopping" });
         switch (m[2]) {
-          case "resume": l.state = "active"; return send(200, { leaseId: m[1], workspace: l.workspace, workerId: "wrk_1" });
+          case "resume": l.state = "active"; this.resumed = body; return send(200, { leaseId: m[1], workspace: l.workspace, workerId: "wrk_1" });
           case "workspace": return send(200, { cwd: l.workspace });
           case "release": l.state = "released"; return send(200, { state: "released" });
           case "stop": l.state = "stopped"; return send(200, { state: "stopped" });

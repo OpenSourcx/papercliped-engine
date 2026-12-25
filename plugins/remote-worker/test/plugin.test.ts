@@ -68,13 +68,15 @@ describe("Paperclip environment harness", () => {
   it("runs the reusable lifecycle: release keeps the workspace, resume brings it back, destroy removes it", async () => {
     const { plugin, h } = harness();
     await plugin.definition.setup(h.ctx);
-    const config = cfg({ reuseLease: true });
+    const config = cfg({ reuseLease: true, requirements: { arch: "arm64" } });
     const b = base(config, "env-2");
     const lease = await h.acquireLease({ ...b, runId: "run-1", agentId: "agent-1" });
     expect(await h.releaseLease({ ...b, providerLeaseId: lease.providerLeaseId })).toBeUndefined();
     expect(fc.leases.get(lease.providerLeaseId!)!.state).toBe("released");
     const resumed = await h.resumeLease({ ...b, providerLeaseId: lease.providerLeaseId!, leaseMetadata: lease.metadata });
     expect(resumed.providerLeaseId).toBe(lease.providerLeaseId);
+    // The host judges a kept lease by what the environment asks for now.
+    expect(fc.resumed).toMatchObject({ requirements: { arch: "arm64" } });
     expect(fc.leases.get(lease.providerLeaseId!)!.state).toBe("active");
     expect((await h.execute({ ...b, lease: resumed, command: "true" })).exitCode).toBe(0);
     expect(await h.stopLease({ ...b, providerLeaseId: lease.providerLeaseId })).toEqual({ providerLeaseId: lease.providerLeaseId, state: "stopped" });

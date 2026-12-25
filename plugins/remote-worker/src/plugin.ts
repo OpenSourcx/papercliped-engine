@@ -138,7 +138,7 @@ export function createRemoteWorkerPlugin(deps: ProviderDeps = {}) {
     async onEnvironmentResumeLease(params: PluginEnvironmentResumeLeaseParams): Promise<PluginEnvironmentLease> {
       const c = runtimeConfig(params.config);
       try {
-        const l = await control(c).resume(params.providerLeaseId);
+        const l = await control(c).resume(params.providerLeaseId, { requirements: c.requirements, needsInference: c.needsInference });
         return { providerLeaseId: l.leaseId, metadata: { ...(params.leaseMetadata ?? {}), provider: PROVIDER_KEY, workerId: l.workerId, remoteCwd: l.workspace } };
       } catch (e) {
         // Gone, or the worker is busy or away: let Paperclip start a fresh lease.

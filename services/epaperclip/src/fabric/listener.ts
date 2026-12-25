@@ -76,7 +76,7 @@ export function controlHandler(hub: FabricHub) {
       const [, id, action] = m as unknown as [string, string, string];
       switch (action) {
         case "resume": {
-          const l = await hub.resume(company, id);
+          const l = await hub.resume(company, id, { requirements: requirements(b.requirements), needsInference: b.needsInference === true });
           return sendJson(res, 200, { leaseId: l.id, workspace: l.workspace, workerId: l.workerId });
         }
         case "workspace":
