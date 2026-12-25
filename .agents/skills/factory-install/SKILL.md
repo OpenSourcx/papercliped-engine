@@ -3,6 +3,8 @@ name: factory-install
 description: Install the software factory (KpnWorld/software-factory) into a project, from Claude Code, Codex or any agent that reads skills. Use when the user asks to add, install or set up the factory in a repo, or to make the factory's skills available in another tool.
 ---
 
+<!-- Written by skills/build in the Factory repository, from skills/factory-install.md. In a project, updates keep your edits. -->
+
 # Installing the factory
 
 ## Into a project

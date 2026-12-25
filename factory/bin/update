@@ -35,6 +35,9 @@ How files are updated (modes are in factory/MANIFEST):
   config   config.json: new keys are added, values you changed are kept, values
            you never changed follow the fork.
   seed     checks.sh: installed once, never touched again.
+Every new version is written beside its file first, then all are moved into place in
+MANIFEST order, shared code before the commands that use it, and dropped files go last. A
+stopped update leaves commands that work; run it again to finish.
 factory/jobs/ is never touched. The installed version is recorded in
 factory/.source.json.
 """
@@ -222,8 +225,28 @@ LABEL = {"add": "added", "update": "updated", "merge": "merged with your edits",
          "conflict": "CONFLICT", "keep": "kept your version", "skip": "skipped (you deleted it)"}
 
 
+def staged(target):
+    """Where a file's new version waits until everything is written."""
+    return target.with_name(target.name + ".factory-new")
+
+
+def write(files):
+    """[(target, data, executable)]: write all of them beside their targets, then move each into
+    place in one step. Stopped while writing, nothing has changed; stopped while moving, no file
+    is half written and shared code is already there for the commands after it."""
+    files = [(t.resolve(), data, execu) for t, data, execu in files]
+    for target, data, execu in files:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        new = staged(target)
+        new.write_bytes(data)
+        mode = target.stat().st_mode if target.exists() else new.stat().st_mode
+        new.chmod((mode | 0o111 if execu else mode) & 0o7777)
+    for target, _, _ in files:
+        os.replace(staged(target), target)
+
+
 def apply(project, plan, dry):
-    changed, conflicts = 0, 0
+    changed, conflicts, files, dropped = 0, 0, [], []
     for path, action, data, execu in plan:
         target = project / path
         if action == "same":
@@ -239,17 +262,16 @@ def apply(project, plan, dry):
                 side.write_bytes(data)
         elif action in {"add", "update", "merge"}:
             changed += 1
-            if not dry:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-                if execu:
-                    target.chmod(target.stat().st_mode | 0o111)
+            files.append((target, data, execu))
         elif action == "delete":
             changed += 1
-            if not dry:
-                target.unlink()
+            dropped.append(target)
         if not (action == "keep" and path == "factory/checks.sh"):
             print(f"  {path}: {note}")
+    if not dry:
+        write(files)
+        for target in dropped:
+            target.unlink(missing_ok=True)
     return changed, conflicts
 
 
@@ -307,16 +329,14 @@ def cmd_install(args):
         die("these files already exist and differ from the fork. To keep this project's edits, rerun with "
             "--adopt (add --check to preview); --force overwrites them:\n  "
             + "\n  ".join(clashes))
+    files = []
     for path in manifest:
         data = src.show(commit, path)
         if data is None:
             die(f"the manifest lists {path}, but the fork has no such file")
-        target = project / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        if src.mode(commit, path) == "100755":
-            target.chmod(target.stat().st_mode | 0o111)
+        files.append((project / path, data, src.mode(commit, path) == "100755"))
         print(f"  {path}")
+    write(files)
     write_source(project, src, commit, "origin/main")
     list_on_main_board(project)
     print(f"installed the factory from {src.repo_name()} at {commit[:7]} into {project}")
