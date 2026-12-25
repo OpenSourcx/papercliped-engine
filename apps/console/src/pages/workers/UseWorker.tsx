@@ -4,7 +4,7 @@ import { useAgents, useOrgs } from "../../data/engine/queries.ts";
 import { fabricApi, fabricErrorText, type Requirements, useFabric, useFabricAction } from "../../data/engine/fabric.ts";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button, Field, Input, Notice, Select } from "../../ui/primitives.tsx";
-import { modelNames } from "./util.ts";
+import { passedModels } from "./util.ts";
 
 const TOOLS = ["git", "node", "pnpm", "python", "docker", "make", "aider", "opencode"] as const;
 
@@ -27,7 +27,7 @@ export function UseWorkerModal({ onClose }: { onClose: () => void }) {
   const [agentIds, setAgentIds] = useState<string[]>([]);
   const company = companyId || orgs.data?.[0]?.id || "";
   const agents = useAgents(company || null);
-  const models = useMemo(() => [...new Set(adopted.flatMap((w) => (w.capabilities ? modelNames(w.capabilities) : [])))].sort(), [adopted]);
+  const models = useMemo(() => [...new Set(adopted.flatMap((w) => (w.capabilities ? passedModels(w.capabilities) : [])))].sort(), [adopted]);
   const arches = useMemo(() => [...new Set(adopted.flatMap((w) => (w.capabilities ? [w.capabilities.arch] : [])))].sort(), [adopted]);
   const create = useFabricAction(fabricApi.createEnvironment);
 
@@ -75,8 +75,8 @@ export function UseWorkerModal({ onClose }: { onClose: () => void }) {
           <label className="flex items-center gap-3 min-h-11 text-sm"><input type="checkbox" className="h-5 w-5 accent-(--accent)" checked={gpu} onChange={(e) => setGpu(e.target.checked)} />Needs a GPU</label>
           <div className="grid sm:grid-cols-2 gap-3">
             <Field label="Architecture" htmlFor="use-arch"><Select id="use-arch" value={arch} onChange={(e) => setArch(e.target.value)}><option value="">Any</option>{arches.map((a) => <option key={a} value={a}>{a}</option>)}</Select></Field>
-            <Field label="Local model" htmlFor="use-model" hint="Requires a passing coding check on the worker account. Leave empty for cloud models.">
-              {models.length > 0 ? <Select id="use-model" value={model} onChange={(e) => setModel(e.target.value)}><option value="">None needed</option>{models.map((m) => <option key={m} value={m}>{m}</option>)}</Select> : <Input id="use-model" value={model} onChange={(e) => setModel(e.target.value)} placeholder="None needed" className="font-mono" />}
+            <Field label="Local model" htmlFor="use-model" hint={models.length > 0 ? "Only models that passed the coding check on a worker. Leave empty for cloud models." : <>No model has passed the coding check yet. Drain a worker, run <code className="font-mono">epaperclip-worker qualify --model qwen2.5-coder:3b</code> on it, then refresh its capabilities. Not needed for cloud models.</>}>
+              <Select id="use-model" value={model} onChange={(e) => setModel(e.target.value)}><option value="">None needed</option>{models.map((m) => <option key={m} value={m}>{m}</option>)}</Select>
             </Field>
           </div>
           <Field label="Memory per job (MiB)" htmlFor="use-mem" hint="Reserved while the job runs, in addition to system headroom. Swap does not add capacity."><Input id="use-mem" type="number" inputMode="numeric" min={1} value={minMem} onChange={(e) => setMinMem(e.target.value)} placeholder="512, or the local model's larger minimum" className="font-mono" /></Field>

@@ -26,6 +26,9 @@ export const gpuText = (c: Capabilities) => (c.gpu.present ? (c.gpu.name ?? "GPU
 
 export const modelNames = (c: Capabilities): string[] => c.inference?.models.map((m) => m.name) ?? [];
 
+/** Installed models with a passing coding check on this worker: the only ones the host will place local coding work on. */
+export const passedModels = (c: Capabilities): string[] => modelNames(c).filter((m) => c.inference?.qualifications?.some((q) => q.passed && q.model === m));
+
 /** "just now", "3 min ago", "2 h ago", "5 d ago"; null means never. `now` is a parameter so tests are stable. */
 export function ago(ts: number | null | undefined, now = Date.now()): string {
   if (!ts) return "Never";

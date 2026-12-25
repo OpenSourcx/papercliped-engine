@@ -332,6 +332,24 @@ describe("run agents on a worker", () => {
     expect(await screen.findByText("Environment ready")).toBeTruthy();
   });
 
+  it("offers only models that passed the coding check on an adopted worker", async () => {
+    const inference = { ...caps().inference!, models: [{ name: "passed:1b" }, { name: "failed:1b" }, { name: "unchecked:1b" }], qualifications: [{ model: "passed:1b", passed: true, testedAt: 1 }, { model: "failed:1b", passed: false, testedAt: 1 }] };
+    handlers["GET /api/fabric"] = () => overview({ workers: [worker({ capabilities: caps({ inference }) }), worker({ id: "w2", name: "Old", state: "revoked" })] });
+    wrap(<UseWorkerModal onClose={() => {}} />);
+    await screen.findByRole("option", { name: "passed:1b" });
+    expect(within(screen.getByLabelText("Local model")).getAllByRole("option").map((o) => o.textContent)).toEqual(["None needed", "passed:1b"]);
+  });
+
+  it("has no way to type a model when none has passed, and says how to check one", async () => {
+    handlers["GET /api/fabric"] = () => overview({ workers: [worker({ capabilities: caps({ inference: { ...caps().inference!, qualifications: [] } }) })] });
+    wrap(<UseWorkerModal onClose={() => {}} />);
+    await screen.findByRole("option", { name: "Orion" });
+    const field = screen.getByLabelText("Local model");
+    expect(field.tagName).toBe("SELECT");
+    expect(within(field).getAllByRole("option").map((o) => o.textContent)).toEqual(["None needed"]);
+    expect(screen.getByText(/epaperclip-worker qualify --model/)).toBeTruthy();
+  });
+
   it("keeps the dialog open and says why when creation fails", async () => {
     handlers["GET /api/fabric"] = () => overview({ workers: [] });
     handlers["POST /api/fabric/environments"] = () => json({ error: "Unknown organization", code: "bad_company" }, 400);

@@ -54,6 +54,17 @@ describe("scheduler", () => {
     }
     expect(select([{ ...node, reservedMemoryMb: 3072 }], request).ok).toBe(false);
   });
+  it("says when this version cannot check a model, instead of asking for a memory budget", () => {
+    const c = caps();
+    c.inference!.models.push({ name: "llama3.1:8b", digest: "l" });
+    for (const memoryMb of [undefined, 1024]) {
+      const r = select([w("a", { capabilities: c })], { companyId: "co", requirements: { localModel: "llama3.1:8b", ...(memoryMb ? { memoryMb } : {}) } });
+      expect(r).toMatchObject({ ok: false, code: "no_match" });
+      const why = r.ok ? "" : r.reasons[0]!.reasons.join("; ");
+      expect(why).toMatch(/llama3\.1:8b cannot be checked by this version; choose qwen2\.5-coder:1\.5b, .* or clear the local model/);
+      expect(why).not.toMatch(/memoryMb/);
+    }
+  });
   it("requires matching coding evidence, but cloud execution needs no local model", () => {
     for (const change of ["failed", "digest", "tool", "context", "account", "missing"]) {
       const c = caps();

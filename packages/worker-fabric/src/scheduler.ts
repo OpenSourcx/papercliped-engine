@@ -1,5 +1,5 @@
 import type { Capabilities, Heartbeat } from "./protocol.ts";
-import { codingProfile, DEFAULT_JOB_MEMORY_MB, workerLimits } from "./resources.ts";
+import { CODING_PROFILES, codingProfile, DEFAULT_JOB_MEMORY_MB, workerLimits } from "./resources.ts";
 
 /**
  * Worker selection: a pure, deterministic function. The same workers and request always give the same answer, and
@@ -78,12 +78,12 @@ export function rejections(w: Candidate, r: SchedRequest): string[] {
     for (const t of req.tools ?? []) if (!c.tools[t]) why.push(`missing tool ${t}`);
     if (req.gpu && !c.gpu.present) why.push("no GPU");
     if (req.localModel && !(c.inference?.models ?? []).some((m) => m.name === req.localModel)) why.push(`model ${req.localModel} is not installed`);
-    if (req.localModel) {
+    if (req.localModel && !codingProfile(req.localModel)) why.push(`model ${req.localModel} cannot be checked by this version; choose ${Object.keys(CODING_PROFILES).join(", ")} or clear the local model`);
+    else if (req.localModel) {
       const model = c.inference?.models.find((m) => m.name === req.localModel);
       const context = Math.min(c.inference?.maxContext ?? 4096, codingProfile(req.localModel)?.maxContext ?? Infinity);
       const qualified = c.inference?.qualifications?.some((q) => q.suite === "slug-v1" && q.passed && q.model === model?.name && !!model.digest && q.digest === model.digest && q.aiderVersion === c.tools.aider && c.execution && q.executedAs === `${c.execution.uid}:${c.execution.user}` && q.maxContext === context);
       if (!qualified) why.push(`model ${req.localModel} has no passing coding qualification for this worker account and context`);
-      if (!codingProfile(req.localModel) && !req.memoryMb) why.push("unknown model memory budget; set memoryMb after measurement");
     }
   } else if (req.arch || req.tools?.length || req.gpu || req.localModel) why.push("capabilities not reported yet");
   const reserve = c ? workerLimits(c).reserveMemoryMb : 1024;
