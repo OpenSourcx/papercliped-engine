@@ -27,6 +27,19 @@ describe("the engine client", () => {
     expect(seen).toEqual(["POST /engine/api/agents/a1/lifecycle/retry", "POST /engine/api/agents/a1/clear-error", "GET /engine/api/projects/p1", "PATCH /engine/api/projects/p1", "DELETE /engine/api/projects/p1", "GET /engine/api/goals/g1", "PATCH /engine/api/goals/g1", "DELETE /engine/api/goals/g1"]);
   });
 
+  it("lists, adds and removes the members of a private project", async () => {
+    const seen: { method?: string; url: string; body: unknown }[] = [];
+    const c = createEngineClient({ fetch: async (url, init) => { seen.push({ method: init?.method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined }); return new Response("[]", { status: 200 }); } });
+    await c.projects.accessMembers("p1");
+    await c.projects.addAccessMember("p1", "user", "u1");
+    await c.projects.removeAccessMember("p1", "m1");
+    expect(seen).toEqual([
+      { method: "GET", url: "/engine/api/projects/p1/access-members", body: undefined },
+      { method: "POST", url: "/engine/api/projects/p1/access-members", body: { subjectType: "user", subjectId: "u1" } },
+      { method: "DELETE", url: "/engine/api/projects/p1/access-members/m1", body: undefined },
+    ]);
+  });
+
   it("calls the routines, inbox, chat and settings routes with the bodies Paperclip's validators accept", async () => {
     const seen: { method?: string; url: string; body: unknown }[] = [];
     const c = createEngineClient({ fetch: async (url, init) => { seen.push({ method: init?.method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined }); return new Response("{}", { status: 200 }); } });
