@@ -14,7 +14,7 @@ so it is live-only like Cluster and Disks. Code: `src/pages/workers/`, data laye
 | Worker detail | Tabs Overview (capabilities, connection: provider, address, connected since, last seen, version, key fingerprint, organization scope, slots; rename), Leases, Activity (audit). Actions: Drain / Stop draining, Disable / Enable, Refresh capabilities, Re-pair (offline workers), Revoke (always asks first), Remove record (revoked only). |
 | Revoke | Confirmation dialog: revoking is permanent for that identity, the connection closes, leases are destroyed, the key goes on a deny list, the computer itself is not touched. |
 | Add a worker | Provider choice (Tailscale recommended with its detection state, Local network, Custom; Headscale and a Connect relay are shown as "Not available yet" and cannot be chosen), optional name, organization scope. Then a single-use code and install command with a live countdown. When the worker connects the dialog shows its reported hardware. Expired, used-without-arrival and failed-to-create states each have their own message. |
-| Run agents on a worker | Creates the remote-worker environment for an organization: any matching worker or a pinned one, requirements (GPU, architecture, local model, tools, free memory) and the agents that use it. Says plainly that model choice is a separate setting on the agent. |
+| Run agents on a worker | Creates the remote-worker environment for an organization: any matching worker or a pinned one, requirements (GPU, architecture, a local model that passed the coding check, tools, memory) and the agents that use it. Says plainly that model choice is a separate setting on the agent. |
 
 ## Honest states
 

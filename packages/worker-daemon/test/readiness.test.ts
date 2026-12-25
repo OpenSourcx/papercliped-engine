@@ -97,16 +97,19 @@ describe("worker readiness", () => {
     ["claims a pass and exits", "import os, sys\nsys.stderr.write('Ran 2 tests in 0.0s\\n\\nOK\\n')\nsys.stderr.flush()\nos._exit(0)\n"],
     ["prints results of its own", "import os\nprint('slug-v1-results []', flush=True)\nos.write(1, b'slug-v1-results []\\n')\ndef slugify(text): return text\n"],
   ])("does not pass generated code that %s", async (_name, code) => {
+    let seen = { files: [] as string[], args: "" };
     const dir = mkdtempSync(join(tmpdir(), "epw-test-"));
     const execute: QualificationExec = async (command, args, cwd, env) => {
       if (command === "aider") { writeFileSync(join(cwd, "slug.py"), code); writeFileSync(join(cwd, ".aider.chat.history.md"), "lunchvoice-hub"); return { ok: true, output: "" }; }
-      // Nothing that holds an expected answer is within its reach.
-      expect(readdirSync(cwd)).toEqual(["slug.py"]);
-      expect(args.join(" ")).not.toContain("lunchvoice-hub");
+      seen = { files: readdirSync(cwd), args: args.join(" ") };
       return new Promise((resolve) => execFile(command, args, { cwd, env }, (e, out, err) => resolve({ ok: !e, output: out + err })));
     };
     try { expect((await qualifyCoding({ dir, caps, model: "qwen2.5-coder:3b", gatePort: 11435, execute, fetchFn: health })).passed).toBe(false); }
     finally { rmSync(dir, { recursive: true, force: true }); }
+    // Nothing that holds an expected answer is within its reach.
+    expect(seen.files).toEqual(["slug.py"]);
+    expect(seen.args).toContain("LunchVoice Hub");
+    expect(seen.args).not.toContain("lunchvoice-hub");
   });
   it("prefers the pinned Aider to a global one, and the worker's own Node to any other", async () => {
     const home = mkdtempSync(join(tmpdir(), "epw-home-"));
