@@ -83,12 +83,12 @@ export function UseWorkerModal({ onClose }: { onClose: () => void }) {
             {models.length === 0 && (
               <div className="sm:col-span-2 min-w-0 text-xs text-ink-3">
                 <p>No model has passed the coding check yet. Drain a worker, then run these on it with a supported model it has pulled:</p>
-                <pre tabIndex={0} aria-label="Commands for the coding check" className="my-1.5 overflow-x-auto font-mono text-ink-2"><code className="block">sudo epaperclip-worker install-aider</code><code className="block">sudo epaperclip-worker qualify --model &lt;model-id&gt;</code></pre>
+                <pre tabIndex={0} aria-label="Commands for the coding check" className="my-1.5 -mx-1.5 px-1.5 py-1 overflow-x-auto edge-fade-x focus-visible:-outline-offset-2 font-mono text-ink-2"><code className="block">sudo epaperclip-worker install-aider</code><code className="block">sudo epaperclip-worker qualify --model &lt;model-id&gt;</code></pre>
                 <p>Then refresh its capabilities and select Stop draining.</p>
               </div>
             )}
           </div>
-          <Field label="Memory per job (MiB)" htmlFor="use-mem" hint="Reserved while the job runs, in addition to system headroom. Swap does not add capacity."><Input id="use-mem" type="number" inputMode="numeric" min={1} value={minMem} onChange={(e) => setMinMem(e.target.value)} placeholder="512, or the local model's larger minimum" className="font-mono" /></Field>
+          <Field label="Memory per job (MiB)" htmlFor="use-mem" hint="Empty means 512, or the local model's larger minimum. Reserved while the job runs, in addition to system headroom. Swap does not add capacity."><Input id="use-mem" type="number" inputMode="numeric" min={1} value={minMem} onChange={(e) => setMinMem(e.target.value)} placeholder="512" className="font-mono" /></Field>
           <div role="group" aria-label="Required tools">
             <div className="text-compact font-medium text-ink-2 mb-1">Tools that must be installed</div>
             <div className="flex flex-wrap gap-x-5">

@@ -383,6 +383,8 @@ describe("run agents on a worker", () => {
     expect(screen.getByText(/epaperclip-worker qualify --model/)).toBeTruthy();
     expect(screen.getByText("sudo epaperclip-worker install-aider")).toBeTruthy();
     expect(screen.getByText("sudo epaperclip-worker qualify --model <model-id>")).toBeTruthy();
+    // It scrolls sideways on a phone, so it has to hint that there is more.
+    expect(screen.getByLabelText("Commands for the coding check").className).toContain("edge-fade-x");
     expect(screen.getByText(/refresh its capabilities and select Stop draining/)).toBeTruthy();
   });
 
