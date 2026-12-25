@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { select, type Candidate, type Capabilities } from "../src/index.ts";
+import { select, validCapabilities, type Candidate, type Capabilities } from "../src/index.ts";
 
 const caps = (over: Partial<Capabilities> = {}): Capabilities => ({
   os: { name: "Ubuntu", version: "24.04" }, arch: "arm64", hostname: "h", cpu: { model: "x", cores: 6 }, memMb: 8000, gpu: { present: true, kind: "jetson" },
@@ -53,6 +53,34 @@ describe("scheduler", () => {
       expect(select([{ ...node, loadedModels: [{ ...node.loadedModels![0]!, ...change }] }], request).ok).toBe(false);
     }
     expect(select([{ ...node, reservedMemoryMb: 3072 }], request).ok).toBe(false);
+  });
+  it("accepts a sound report, and refuses it when any single field has a hostile value", () => {
+    const full = caps({ memory: { availableMb: 1, swapTotalMb: 1, swapUsedMb: 1 }, gpu: { present: true, name: "g", kind: "nvidia", vramMb: 1 }, storage: [{ path: "/", totalGb: 1, freeGb: 1 }], networks: [{ provider: "lan", address: "10.0.0.1" }], setupMode: "pin" });
+    full.inference!.models[0]!.sizeMb = 1;
+    expect(validCapabilities(full)).toBe(true);
+    expect(validCapabilities({ ...full, inference: null, execution: undefined, memory: undefined })).toBe(true);
+    // Turning this into text or a number throws.
+    const hostile = { toString: null, valueOf: null };
+    const fields: string[] = [];
+    const visit = (node: Record<string, unknown>, at: string) => {
+      for (const key of Object.keys(node)) {
+        const was = node[key];
+        fields.push(`${at}${key}`);
+        node[key] = hostile;
+        expect(validCapabilities(full), `${at}${key}`).toBe(false);
+        node[key] = was;
+        if (was && typeof was === "object") visit(was as Record<string, unknown>, `${at}${key}.`);
+      }
+    };
+    visit(full as unknown as Record<string, unknown>, "");
+    expect(fields).toEqual(expect.arrayContaining(["execution.uid", "gpu.name", "inference.qualifications.0.executedAs"]));
+    expect(validCapabilities(full)).toBe(true);
+  });
+  it("neither reads nor describes a worker the organization may not use", () => {
+    const secret = new Proxy(caps(), { get: () => { throw new Error("read"); } });
+    const r = select([w("a", { companies: ["other"], capabilities: secret }), w("b")], { companyId: "co", requirements: { localModel: "qwen2.5-coder:3b", tools: ["git"] } });
+    expect(r).toMatchObject({ ok: true, worker: { id: "b" } });
+    expect(select([w("a", { companies: ["other"], freeMemMb: 1 })], { companyId: "co", requirements: { gpu: true, tools: ["docker"] } })).toMatchObject({ ok: false, reasons: [{ reasons: ["not allowed for this organization"] }] });
   });
   it("says when this version cannot check a model, instead of asking for a memory budget", () => {
     const c = caps();

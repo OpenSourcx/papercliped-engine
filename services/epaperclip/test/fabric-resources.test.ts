@@ -313,7 +313,7 @@ describe("worker resource admission", () => {
     it("is refused, and never stops another organization's placement", async () => {
       const { h, a, bad, say, place } = await two();
       const before = h.hub.worker(bad)!.capabilities!;
-      const reports = [{ arch: "arm64" }, { ...before, cpu: null }, { ...before, memMb: 0 }, { ...before, tools: null }, { ...before, inference: {} }, { ...before, inference: { ...before.inference, models: [null] } }, { ...before, inference: { ...before.inference, qualifications: [null] } }];
+      const reports = [{ arch: "arm64" }, { ...before, cpu: null }, { ...before, memMb: 0 }, { ...before, tools: null }, { ...before, inference: {} }, { ...before, inference: { ...before.inference, models: [null] } }, { ...before, inference: { ...before.inference, qualifications: [null] } }, { ...before, execution: { ...before.execution, uid: { toString: null, valueOf: null } } }];
       for (const caps of reports) say({ ev: "caps", caps });
       await until(() => h.hub.auditList().events.filter((e) => e.action === "caps.rejected").length === reports.length, 5000, "the reports to be refused");
       expect(h.hub.worker(bad)!.capabilities).toEqual(before);
@@ -321,13 +321,17 @@ describe("worker resource admission", () => {
       a.client.stop();
       await until(() => !h.hub.online(bad));
       await place("r2");
+      await h.hub.release("orgB", h.hub.leases().find((l) => l.runId === "r2")!.id);
+      await place("r3", { localModel: model });
     });
     it("only passes over its own worker when it is already saved", async () => {
       const { h, bad, place } = await two();
+      const sound = h.hub.worker(bad)!.capabilities!;
       const stored = h.state.getSetting<any>("fabric");
-      stored.workers[bad].capabilities = { arch: "arm64" };
+      // No organization limit, so only the report itself can rule the worker out.
+      Object.assign(stored.workers[bad], { companies: null, capabilities: { ...sound, execution: { ...sound.execution, uid: { toString: null, valueOf: null } } } });
       h.state.setSetting("fabric", stored);
-      await place("r1", { tools: ["git"] });
+      await place("r1", { localModel: model });
       expect(h.hub.workers().find((x) => x.id === bad)!.capabilities).toBeNull();
       await expect(h.hub.acquire("orgA", request("y"))).rejects.toMatchObject({ code: "no_capacity" });
     });

@@ -46,24 +46,25 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isList = (v: unknown, each: (x: Record<string, unknown>) => boolean) => Array.isArray(v) && v.every((x) => isObj(x) && each(x));
+const opt = (v: unknown, ok: (v: unknown) => boolean) => v == null || ok(v);
 
 /**
- * Whether a worker's report has the shape the host relies on. A worker is not trusted to send a sound one, and the
- * scheduler reads every worker's report for every request, so a malformed one must never get that far.
+ * Whether a worker's report has the types `Capabilities` promises, field by field. A worker is not trusted to send a
+ * sound one, and the scheduler and the console read every worker's report, so a malformed one must never get that far.
  */
 export function validCapabilities(v: unknown): v is Capabilities {
-  if (!isObj(v) || !isStr(v.arch) || !isStr(v.hostname)) return false;
+  if (!isObj(v) || !isStr(v.arch) || !isStr(v.hostname) || !isStr(v.workspaceRoot) || !opt(v.setupMode, isStr)) return false;
   if (!isObj(v.os) || !isStr(v.os.name) || !isStr(v.os.version)) return false;
   if (!isObj(v.cpu) || !isStr(v.cpu.model) || !isNum(v.cpu.cores) || v.cpu.cores < 0) return false;
   if (!isNum(v.memMb) || v.memMb <= 0) return false;
-  if (v.memory != null && (!isObj(v.memory) || (v.memory.availableMb !== null && !isNum(v.memory.availableMb)))) return false;
-  if (v.execution != null && (!isObj(v.execution) || !isStr(v.execution.user))) return false;
-  if (!isObj(v.gpu) || typeof v.gpu.present !== "boolean" || (v.gpu.vramMb != null && !isNum(v.gpu.vramMb))) return false;
-  if (!isObj(v.tools) || !Object.values(v.tools).every(isStr) || !isStr(v.workspaceRoot)) return false;
+  if (!opt(v.memory, (m) => isObj(m) && (m.availableMb === null || isNum(m.availableMb)) && isNum(m.swapTotalMb) && isNum(m.swapUsedMb))) return false;
+  if (!opt(v.execution, (e) => isObj(e) && isStr(e.user) && opt(e.uid, isNum) && isNum(e.shellSlots) && isNum(e.reserveMemoryMb))) return false;
+  if (!isObj(v.gpu) || typeof v.gpu.present !== "boolean" || !opt(v.gpu.name, isStr) || !opt(v.gpu.kind, isStr) || !opt(v.gpu.vramMb, isNum)) return false;
+  if (!isObj(v.tools) || !Object.values(v.tools).every(isStr)) return false;
   if (!isList(v.storage, (s) => isStr(s.path) && isNum(s.totalGb) && isNum(s.freeGb)) || !isList(v.networks, (n) => isStr(n.provider) && isStr(n.address))) return false;
-  const i = v.inference;
-  return i == null || (isObj(i) && isStr(i.url) && isList(i.models, (m) => isStr(m.name)) && (i.maxContext == null || isNum(i.maxContext))
-    && (i.qualifications == null || isList(i.qualifications, (q) => isStr(q.model) && typeof q.passed === "boolean")));
+  return opt(v.inference, (i) => isObj(i) && isStr(i.runtime) && isStr(i.url) && opt(i.maxContext, isNum)
+    && isList(i.models, (m) => isStr(m.name) && opt(m.sizeMb, isNum) && opt(m.digest, isStr))
+    && opt(i.qualifications, (l) => isList(l, (q) => [q.suite, q.model, q.digest, q.aiderVersion, q.executedAs].every(isStr) && isNum(q.maxContext) && isNum(q.testedAt) && typeof q.passed === "boolean")));
 }
 
 /** The well-formed entries of a heartbeat's loaded models, at most 64. */

@@ -69,7 +69,11 @@ export function rejections(w: Candidate, r: SchedRequest): string[] {
   if (w.disabled) why.push("disabled");
   if (w.draining) why.push("draining");
   if (!w.online) why.push("offline");
-  if (w.companies && !w.companies.includes(r.companyId)) why.push("not allowed for this organization");
+  if (w.companies && !w.companies.includes(r.companyId)) {
+    // Its report is another organization's business: neither read it nor describe it in the reasons.
+    why.push("not allowed for this organization");
+    return why;
+  }
   const c = w.capabilities;
   const req = r.requirements ?? {};
   why.push(...requirementErrors(req));
