@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14151b">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Factory">
+<title>Software Factory</title>
+<link rel="stylesheet" href="dashboard/style.css">
+</head>
+<body>
+<header>
+  <div class="head-left">
+    <h1>Software factory<span class="sub" id="sub"></span></h1>
+    <div class="picker" id="picker" hidden>
+      <button class="pick-btn" id="pick-btn" aria-haspopup="menu" aria-controls="pick-menu" aria-expanded="false"></button>
+      <div class="pick-menu" id="pick-menu" role="menu" aria-label="Projects"></div>
+    </div>
+  </div>
+  <div class="head-right">
+    <div class="status" id="status">connecting…</div>
+    <button class="gear" id="chime" aria-pressed="false"
+      title="Handoff sound: a short chime when a different worker takes a job over. Tap to turn on and hear it.">Sound off</button>
+    <button class="gear" id="signin" hidden></button>
+    <button class="gear" id="gear" hidden title="Settings: models, providers, config">Settings</button>
+  </div>
+</header>
+<nav class="view-nav" aria-label="Factory views">
+  <a class="gear" id="board-link" href="#">Board</a>
+  <a class="gear" id="graph-link" href="graph" hidden title="Visual graph: projects, task groups and jobs">Graph</a>
+  <a class="gear" id="skills-link" href="skills" hidden title="The skills Factory lists, and what its words mean">Skills</a>
+  <a class="gear" id="history-link" href="#view=history">History</a>
+</nav>
+<div id="banner"></div>
+<main class="board" id="board"></main>
+<section class="history-panel" id="done-today" aria-labelledby="done-title">
+  <div class="history-bar"><h2 id="done-title" tabindex="-1">Done today</h2>
+    <button class="gear" id="clear-done" type="button" disabled>Clear done</button></div>
+  <div id="done-notice" role="status"></div><div id="done-rows"></div>
+</section>
+<section class="history-panel" id="history-view" aria-label="Job history" hidden></section>
+<footer>
+  <span class="cli">/factory run</span>
+  <span class="cli">/factory run &lt;n&gt;</span>
+  <span class="cli">/factory &lt;anything&gt;</span>
+  <span id="totals"></span>
+</footer>
+
+<div id="overlay">
+  <div class="scrim" data-close></div>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">
+    <div class="d-head">
+      <div class="num" id="d-num"></div>
+      <h3 id="d-title"></h3>
+      <div class="links" id="d-links"></div>
+      <div id="d-facts"></div>
+      <div class="worker" id="d-worker" hidden></div>
+      <p class="doing" id="d-doing" hidden></p>
+      <div class="acts" id="d-acts" hidden></div>
+      <div class="act-panel" id="d-act-panel" hidden></div>
+      <button class="close" data-close aria-label="Close">×</button>
+    </div>
+    <div class="d-body">
+      <section class="checklist" id="d-checklist" aria-label="Spec-to-build checklist"></section>
+      <nav class="files" id="d-files"></nav>
+      <article class="doc"><div class="md" id="d-doc"></div></article>
+    </div>
+  </aside>
+</div>
+
+
+<div class="sheet-wrap" id="settings">
+  <div class="scrim" data-sclose></div>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="s-title">
+    <div class="s-head">
+      <h3 id="s-title">Settings</h3>
+      <select class="sel" id="s-project" aria-label="Project"></select>
+      <button class="close" data-sclose aria-label="Close">×</button>
+      <div class="file-path" id="s-file"></div>
+    </div>
+    <nav class="s-tabs" id="s-tabs" aria-label="Settings sections"></nav>
+    <div class="s-body" id="s-body"></div>
+    <div class="s-foot">
+      <span class="msg" id="s-msg"></span>
+      <button class="btn" id="s-revert" disabled>Undo changes</button>
+      <button class="btn primary" id="s-save" disabled>Save</button>
+    </div>
+  </section>
+</div>
+
+<script src="dashboard/jobs.js"></script>
+<script src="dashboard/chime.js"></script>
+<script src="dashboard/checklist.js"></script>
+<script src="dashboard/board.js"></script>
+<script src="dashboard/history.js"></script>
+<script src="dashboard/load.js"></script>
+<script src="dashboard/drawer.js"></script>
+<script src="dashboard/markdown.js"></script>
+<script src="dashboard/answers.js"></script>
+<script src="dashboard/settings.js"></script>
+<script src="dashboard/settings-project.js"></script>
+<script src="dashboard/settings-machine.js"></script>
+<script src="dashboard/settings-memory.js"></script>
+<script src="dashboard/settings-events.js"></script>
+<script src="dashboard/start.js"></script>
+<script>
+// A board that was already running when Factory was updated can't serve the files above.
+if (typeof tick !== 'function') document.getElementById('banner').innerHTML =
+  '<div class="banner"><b>This page is newer than the board that serves it.</b> Stop factory/bin/board, start it again, then reload.</div>'
+</script>
+</body>
+</html>

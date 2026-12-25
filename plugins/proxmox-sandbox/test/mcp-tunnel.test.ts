@@ -38,7 +38,10 @@ describe("what sshd is told", () => {
     const log = path.join(dir, "calls");
     writeFileSync(path.join(bin, "sshd"), `#!/bin/sh\necho sshd "$@" >> ${log}\n`); chmodSync(path.join(bin, "sshd"), 0o755);
     writeFileSync(path.join(bin, "systemctl"), `#!/bin/sh\necho systemctl "$@" >> ${log}\n`); chmodSync(path.join(bin, "systemctl"), 0o755);
-    const script = mcpForwardingScript(3100).replace("/etc/ssh/sshd_config.d/10-epaperclip.conf", conf);
+    // Keep the reload test away from any real SSH daemon on the runner.
+    const script = mcpForwardingScript(3100)
+      .replace("/etc/ssh/sshd_config.d/10-epaperclip.conf", conf)
+      .replaceAll("/run/sshd.pid", path.join(dir, "sshd.pid"));
     const go = () => execFileSync("sh", ["-c", script], { env: { PATH: `${bin}:/usr/bin:/bin` } });
     return { conf, log, go, read: () => readFileSync(conf, "utf8"), calls: () => { try { return readFileSync(log, "utf8"); } catch { return ""; } } };
   }

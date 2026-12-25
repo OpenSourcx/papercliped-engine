@@ -1,0 +1,65 @@
+name: Bug report
+description: Something behaves incorrectly. Not for security vulnerabilities.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Do not use this form for a security vulnerability** — follow the
+        [security policy](https://github.com/OpenSourcx/papercliped-engine/blob/main/docs/SECURITY.md)
+        instead. Remove IPs, host and guest names, account details, tenant data, tokens and keys from
+        anything you paste here.
+  - type: input
+    id: version
+    attributes:
+      label: ePaperclip version or commit
+      description: The contents of `/opt/epaperclip/VERSION`, or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: proxmox
+    attributes:
+      label: Proxmox VE version
+      description: Leave blank if not relevant.
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where did you observe this?
+      description: These are not interchangeable, and which one it is changes how the report is triaged.
+      options:
+        - Demo mode (no host, no Proxmox)
+        - Development sandbox / unit tests
+        - Installer simulation
+        - Nested Proxmox (disposable guest)
+        - Real Proxmox host (disposable test node)
+        - Real Proxmox host (other)
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Redacted logs or a request that shows it are more useful than a description.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal steps to reproduce
+    validations:
+      required: true
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed secrets, tokens, IPs, host names and tenant data from everything above.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true

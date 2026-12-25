@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Update the separately licensed Software Factory tooling to v2.5.0. A maintainer who accepts from a phone is checked under their own GitHub account, slow merge rechecks finish, and the Factory board can run as a service. The tracked configuration is unchanged.
+- Update the separately licensed Software Factory tooling to v2.3.0. Only the reviewed commit of a pull request can merge, only an admin or maintainer can accept it, and Factory waits for the `checks`, `governance` and `deploy-simulation` checks first. Models, providers and other settings in the tracked configuration are unchanged.
+
 ## 1.0.3
 
 - **Agents in containers can reach Paperclip's MCP servers.** Paperclip addresses the "Paperclip projects" and "Paperclip connections" MCP servers as the engine's loopback port, which inside a container is the container's own loopback, so every connection was refused (ECONNREFUSED). The provider now gives each container that port through an SSH reverse forward, held for as long as it holds the container, that ends at a small host-side relay. The relay forwards only those routes (`GET`/`POST /mcp/runtime-tools`, `POST /api/mcp/project-tools`), passes the agent's own bearer token through untouched, and drops cookies and other headers. The engine stays bound to host loopback and keeps requiring Paperclip's authentication. Existing containers are prepared the first time a command runs in them; new templates ship the sshd setting.

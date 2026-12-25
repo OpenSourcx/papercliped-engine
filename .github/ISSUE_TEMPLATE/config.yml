@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/OpenSourcx/papercliped-engine/security/policy
+    about: >-
+      Never report a vulnerability in a public issue. Read the security policy first. Note that private
+      vulnerability reporting was verified disabled for this repository on 2026-11-30, so a maintainer may
+      need to enable it before this route works.
+  - name: Governance, authority or process question
+    url: https://github.com/OpenSourcx/papercliped-engine/blob/main/docs/GOVERNANCE.md
+    about: Who decides what, what wins in a conflict, and which changes need a decision record.
+  - name: What is actually verified, and what is not
+    url: https://github.com/OpenSourcx/papercliped-engine/blob/main/docs/validation/README.md
+    about: Dated validation results and known gaps. Please read before filing a "does not work" report.

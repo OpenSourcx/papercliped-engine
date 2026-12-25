@@ -1,0 +1,38 @@
+{
+  "_about": "How agents write the prose in their files (summaries, notes, the PR's description, comments for you). config.json output.style picks one; output.by_role can pick another per role. Every first line, heading and machine-read line stays as each agent's instructions say: a style changes only the words under them. Add your own style here.",
+  "full": {
+    "label": "Full report",
+    "blurb": "Complete sentences, every detail that matters. The factory's default.",
+    "how": "Write each prose section in complete sentences with every detail a reader needs to act without opening the code. Be thorough but cut filler."
+  },
+  "tldr": {
+    "label": "TL;DR",
+    "blurb": "Three lines up top; details only if they change a decision.",
+    "how": "Open every prose section with a line that starts `TL;DR:` and says the outcome in at most three short lines. Under it, add only details that would change what the reader does next. No background, no restating the spec."
+  },
+  "bullets": {
+    "label": "Bullets",
+    "blurb": "Short bullet points, one fact each.",
+    "how": "Write prose sections as short bullet points, one fact per bullet, at most about 12 words each. No paragraphs."
+  },
+  "checklist": {
+    "label": "Checklist",
+    "blurb": "What's done and what's left, as boxes to tick.",
+    "how": "Write prose sections as a Markdown checklist: `- [x]` for what is done or true, `- [ ]` for what is open or for the reader to do. One item per line, open items last."
+  },
+  "diff-first": {
+    "label": "Diff first",
+    "blurb": "Lead with what changed, file by file, and why.",
+    "how": "Lead each prose section with what changed: one line per file or area as `path: what changed, why`. Put explanation after the list, and only where the why isn't obvious from the change."
+  },
+  "visual": {
+    "label": "Visual",
+    "blurb": "A Mermaid flow of what happens, plus a short summary.",
+    "how": "Where it helps the reader see the change, add a small Mermaid diagram (```mermaid flowchart LR, at most 8 nodes) of the flow or structure that changed, then at most three lines of summary. Keep the diagram's node labels short and plain."
+  },
+  "plain": {
+    "label": "Plain language",
+    "blurb": "For someone who doesn't read code: what it does for users.",
+    "how": "Write prose sections for a reader who doesn't read code: say what changed for the people using the product and why it matters, in everyday words. Name files or code only where a reader must find them, and explain any technical term in a few words."
+  }
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "id": "aihero:tdd",
+    "status": "reviewed",
+    "roles": [
+      "builder"
+    ],
+    "use": "writing a feature or a fix test-first; what makes a test worth keeping",
+    "source": "https://github.com/mattpocock/skills/tree/6634aff3416b6cd9cc6ac825ab68349096ff35eb/skills/engineering/tdd",
+    "revision": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+    "license": "MIT",
+    "changed": "The approved spec is the agreement on where to test, so it never stops to ask; the link to a second skill is gone.",
+    "files": {
+      "SKILL.md": "d21a65f369cd54c93b89d838a8c4a5826fa377c007748aca97014d0231183d67",
+      "mocking.md": "3ceb807fdf4a47d6a93d4d9a891e5ba6d362a6247bd08adc451feebfc17361ef",
+      "tests.md": "859f9e592c188fda4fc7277dd180e4ce9c7a2e13f6efe1f6f29eccc9d28c106a"
+    }
+  },
+  {
+    "id": "aihero:diagnosing-bugs",
+    "status": "reviewed",
+    "roles": [
+      "builder"
+    ],
+    "use": "a bug or a slowdown whose cause isn't clear yet",
+    "source": "https://github.com/mattpocock/skills/tree/6634aff3416b6cd9cc6ac825ab68349096ff35eb/skills/engineering/diagnosing-bugs",
+    "revision": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+    "license": "MIT",
+    "changed": "It reports in build.md instead of asking; the script that drives a person is left out.",
+    "files": {
+      "SKILL.md": "3b5106e52b19e8c44b3bf986bf21d6fb564e8e681115c8c40729a0ccd77b711c"
+    }
+  },
+  {
+    "id": "aihero:codebase-design",
+    "status": "reviewed",
+    "roles": [
+      "spec-writer",
+      "builder",
+      "reviewer-code"
+    ],
+    "use": "deciding what a module's interface should be, or where a change belongs",
+    "source": "https://github.com/mattpocock/skills/tree/6634aff3416b6cd9cc6ac825ab68349096ff35eb/skills/engineering/codebase-design",
+    "revision": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+    "license": "MIT",
+    "changed": "The two follow-on documents, one of which starts more agents, are left out.",
+    "files": {
+      "SKILL.md": "775286e8a3ad1b13dfd2966dfd36e492855d06762e08729649c7b2ea5794acb1"
+    }
+  },
+  {
+    "id": "aihero:handoff",
+    "status": "reference",
+    "roles": [],
+    "use": "handing a conversation to another session",
+    "source": "https://github.com/mattpocock/skills/tree/6634aff3416b6cd9cc6ac825ab68349096ff35eb/skills/productivity/handoff",
+    "revision": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+    "license": "MIT",
+    "changed": "Not included: it is for a person to start, and it writes outside the job.",
+    "files": {}
+  }
+]

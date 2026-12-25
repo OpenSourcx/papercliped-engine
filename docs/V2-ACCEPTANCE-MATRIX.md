@@ -1,5 +1,10 @@
 # V2 acceptance matrix (ePaperclip engine side)
 
+> **Status, 2026-11-30.** This document remains the evidence of record for `C`/`S` rows and is unchanged
+> except for cross-links and the note at the end. It is a dated snapshot, not a release gate; the gate is
+> [release acceptance](validation/RELEASE-ACCEPTANCE.md), whose `A01`-`A15` rows cite the `C`/`S` rows they
+> subsume. See [ADR 0007](decisions/0007-release-acceptance-maps-onto-existing-matrix.md).
+
 Created 2026-11-08 by the release-engineering agent (miah). Companion to the Connect V1 matrix
 (`OpenSourcx/papercliped-connect` `docs/v1/ACCEPTANCE.md`, 71 items, its own status words), [STABLE-V1-LEDGER.md](STABLE-V1-LEDGER.md) and
 [STABILITY-GRADEBOOK.md](STABILITY-GRADEBOOK.md). Rule carried over: no evidence means not verified. **This is not a sign-off.**
@@ -73,4 +78,13 @@ Columns not repeated per row: requirement id = the ID; "deployment status" = "no
 
 ## D. Integrated head
 
-See the last section of [RELEASE-PLAN.md](RELEASE-PLAN.md) and the PR #15 description for the integrated head SHA and CI run.
+See the last section of `docs/RELEASE-PLAN.md` and the PR #15 description for the integrated head SHA and CI run.
+
+> **Note added 2026-11-30.** `docs/RELEASE-PLAN.md` is **not on `main`**. It exists only on the branch
+> `chore/release-plan` (commit `c549a2f`), proposed in PR #22 against base `feat/stable-v1-reconcile`, which
+> is still open. The four references to it in this document — in `C1`, `C3`, `C4` and `S11` — therefore do
+> not resolve for a reader on `main`. They are left in place because they are the real provenance of that
+> evidence; the link markup was removed so the reference reads as a pointer rather than a working link. If
+> PR #22 lands, restore the links. See the
+> [reconciliation report](RECONCILIATION-2026-11-30.md) and
+> [release acceptance](validation/RELEASE-ACCEPTANCE.md) for the gate this matrix now feeds.

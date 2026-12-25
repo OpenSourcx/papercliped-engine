@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14151b">
+<meta name="color-scheme" content="dark">
+<title>Sign in · Software Factory</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #14151b; color: #e4e5ea;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+  main { width: min(100% - 40px, 380px); padding: 28px 0; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { margin: 0 0 16px; color: #b3b7c6; }
+  button, .go { display: block; box-sizing: border-box; width: 100%; padding: 13px 16px; border: 0; border-radius: 8px;
+    background: #e4e5ea; color: #14151b; font: inherit; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  button:focus-visible, .go:focus-visible { outline: 2px solid #8be9fd; outline-offset: 2px; }
+  #code { display: block; margin: 0 0 16px; padding: 14px; border: 1px solid #2b2e3b; border-radius: 8px; background: #1a1c24;
+    font: 600 28px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .06em; text-align: center; user-select: all; }
+  #msg { margin: 16px 0 0; min-height: 1.5em; }
+  #msg.bad { color: #ff7b7b; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Software Factory</h1>
+  <section id="ask">
+    <p>Sign in with GitHub so the board knows who you are. This device stays signed in until you sign out.</p>
+    <button id="start">Sign in with GitHub</button>
+  </section>
+  <section id="wait" hidden>
+    <p>Enter this code on GitHub, then come back here. Only enter a code you see on your own screen.</p>
+    <output id="code"></output>
+    <a class="go" id="open" target="_blank" rel="noopener">Copy code and open GitHub</a>
+  </section>
+  <p id="msg" role="status"></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id)
+let flow = null
+
+function say(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'bad' : '' }
+function again(text) {
+  flow = null
+  $('wait').hidden = true
+  $('ask').hidden = false
+  $('start').disabled = false
+  say(text, true)
+}
+async function post(path, body) {
+  const res = await fetch(path, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `The board answered ${res.status}`)
+  return data
+}
+
+$('start').addEventListener('click', async () => {
+  $('start').disabled = true
+  say('Asking GitHub for a code…')
+  try { flow = await post('/api/signin', {}) } catch (err) { return again(err.message) }
+  $('code').textContent = flow.code
+  $('open').href = flow.url
+  $('ask').hidden = true
+  $('wait').hidden = false
+  say('Waiting for you to approve it on GitHub…')
+  setTimeout(check, flow.every * 1000 + 200, flow)
+})
+$('open').addEventListener('click', () => { navigator.clipboard?.writeText(flow.code).catch(() => {}) })
+
+async function check(mine) {
+  if (flow !== mine) return
+  let said
+  try { said = await post('/api/signin/check', { id: mine.id }) } catch (err) {
+    // A phone that was in your pocket loses its connection; the code is still good.
+    if (err instanceof TypeError) said = { state: 'waiting' }
+    else return again(err.message)
+  }
+  if (said.state === 'done') { say(`Signed in as @${said.login}`); location.replace('/'); return }
+  if (said.state === 'denied') return again('That sign-in was cancelled on GitHub.')
+  if (said.state === 'expired') return again('That code has expired. Get a new one.')
+  setTimeout(check, mine.every * 1000 + 200, mine)
+}
+</script>
+</body>
+</html>

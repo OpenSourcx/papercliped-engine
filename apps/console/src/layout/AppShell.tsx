@@ -178,6 +178,13 @@ export function AppShell() {
         <main className="flex-1 min-w-0">
           <Outlet />
         </main>
+        <footer className="min-w-0 border-t border-line px-4 py-3 text-xs text-ink sm:px-6">
+          <p className="break-words">
+            ePaperclip · © 2026 OpenSourcx ·{" "}
+            <a href="https://github.com/OpenSourcx/papercliped-engine/blob/main/LICENSE" className="underline underline-offset-2">MIT license</a>
+            {" · "}<a href="https://github.com/OpenSourcx/papercliped-engine/blob/main/NOTICE" className="underline underline-offset-2">Upstream and third-party notices</a>
+          </p>
+        </footer>
       </div>
       <RouteActions />
       <PinIsland />

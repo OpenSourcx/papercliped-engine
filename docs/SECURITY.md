@@ -7,7 +7,17 @@ with `pnpm test` and `bash deploy/test/run.sh`.
 
 ## Reporting a vulnerability
 
-Please report privately, not in a public issue.
+Please report privately, not in a public issue. **Never include exploit detail, escape procedures or
+secrets in a public issue, a pull request or any repository document.**
+
+> **Verified 2026-11-30: there is currently no working private channel.** GitHub private vulnerability
+> reporting is **disabled** for this repository
+> (`GET /repos/OpenSourcx/papercliped-engine/private-vulnerability-reporting` → `{"enabled": false}`), which
+> confirms the open item under ["Needs the owner"](#needs-the-owner) below. Only an owner or administrator
+> can enable it, under **Settings → Advanced Security → Private vulnerability reporting**. Recorded as
+> maintainer decision **[M2](RECONCILIATION-2026-11-30.md#g-maintainer-decisions-required)**; **no setting
+> was changed**. Until it is enabled, step 1 below cannot be followed — hold the report and ask a maintainer
+> to open a channel rather than filing details publicly.
 
 1. Use GitHub's private vulnerability reporting on the repository (Security tab, "Report a vulnerability"). The owner needs
    the feature switched on for the repository (Settings, Code security); until it is, there is no private channel listed
@@ -60,6 +70,27 @@ The engine listens on host loopback in authenticated mode, so an agent container
 
 ## What is enforced, and where
 
+> **Notice, updated 2026-12-01. `M9` is decided; one part of it remains open.**
+>
+> **Decided — [ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md), accepted.** Whether Pin may execute
+> an infrastructure change is gated on **an explicit choice by an authorized human** between Assistant Mode
+> and Agent Mode. Assistant Mode may advise or propose but not execute; Agent Mode may execute only within
+> authority already granted, enforced **independently of the console**. Pin, model output, an automation or
+> another agent may not opt itself in, change the mode, acquire privileges, or fall back silently to a more
+> privileged mode, and a missing or unreadable selection denies execution. The choice is a gate, not a
+> grant: it is not root and does not remove action-specific protections.
+>
+> **Pin policy, not a verified enforcement claim.** [ADR 0012](decisions/0012-mode-choice-is-the-hard-gate.md)
+> governs execution. Assistant Mode only advises or proposes infrastructure changes. In Agent Mode the
+> default is Ask, with Allow once, Always allow within scope, or Never. Human-enabled bypass skips only
+> routine prompts and cannot override denies, mandatory approvals, or underlying access controls.
+> **Still open (M16):** the maintainer decision on the exact inventory of high-impact actions requiring separate approval.
+> Runtime evidence is still required under [A09](validation/ACCEPTANCE-PROCEDURES.md#a09-pin-gate-g4)
+> and [A07](validation/ACCEPTANCE-PROCEDURES.md#a07-policy-enforcement-and-revocation-gate-g3).
+>
+> This table also has **no row** for agent-container network policy, although an isolated bridge and a boot
+> firewall are configured on the documented clean-install path: **M12**.
+
 | Rule | Where | Test |
 | --- | --- | --- |
 | Sessions: 256-bit random id, `HttpOnly; SameSite=Strict; Secure`, `__Host-` prefix over HTTPS, 2 h idle / 12 h absolute, never reused across sign-ins, ended when the person's access is removed or their password changes; kept sealed in the vault so a restart or upgrade does not sign anyone out (expiry and every way of ending a session still apply and are written at once; API-token principals are never stored) | `sessions.ts`, `app.ts` | `security.test.ts`, `iac.test.ts`, `sessions-persist.test.ts` |
@@ -74,7 +105,7 @@ The engine listens on host loopback in authenticated mode, so an agent container
 | Secrets never leave: connector keys and token secrets are sealed, returned only as last four characters or once at creation, scrubbed from provider errors, job logs and Proxmox errors | `vault.ts`, `connectors.ts`, `containers.ts`, `features/nodeCerts.ts` | `pin.test.ts`, `containers.test.ts`, `access-tokens.test.ts` |
 | Outbound fetches (vendor checksum files, the catalog): https only, no addresses on this network by name or by DNS answer, 3 redirects, 2 MB, 15 s. Provider calls go to fixed hosts | `vendorFetch.ts`, `connectors.ts` | `vendorFetch.test.ts` |
 | The Store's catalog is shown only if signed by a pinned Ed25519 key, unexpired, with a sequence number that never goes down (also across restarts); entries are validated, text can't carry markup | `packages/marketplace`, `app.ts` | `security.test.ts`, `app.test.ts`, `packages/marketplace` tests |
-| Pin never changes anything itself: action tools only propose; plan steps are parsed strictly, labelled by the server, approved one at a time by the signed-in owner (not a token), destructive ones need a typed phrase; automations act through their own scoped Proxmox token and only notify on `protected` machines; chats are limited to 20 a minute and 3 at once per person | `pin.ts`, `features/pin-agent.ts`, `features/pin-automations.ts` | `pin.test.ts`, `pin-runtime.test.ts`, `pin-model.test.ts` |
+| Historical Pin controls (not evidence of the target approval policy): plan steps are parsed strictly, labelled by the server, approved one at a time by the signed-in owner (not a token), destructive ones need a typed phrase; automations act through their own scoped Proxmox token and only notify on `protected` machines; chats are limited to 20 a minute and 3 at once per person | `pin.ts`, `features/pin-agent.ts`, `features/pin-automations.ts` | `pin.test.ts`, `pin-runtime.test.ts`, `pin-model.test.ts` |
 | Connected apps (OAuth 2.1 and `/mcp`): public clients only with PKCE S256; redirect addresses https or loopback, matched exactly, never redirected to when wrong (app-specific schemes such as `cursor://` only when a Proxmox administrator listed the exact address or a prefix, with a typed confirmation, and never `javascript`, `data`, `file`, `blob`, `about`, `vbscript`, `ws`, `wss` or non-loopback `http`); codes 60 s and single use (reuse ends the connection); refresh tokens rotate and reuse ends the connection; only salted hashes of tokens kept; each connection acts through a Proxmox API token of the approving person (sealed), so Proxmox decides; Read only connections get a Proxmox client that cannot send anything but GET; host changes are plans unless the person opted in, and even then only non-destructive ones (start, snapshot) run at once: destructive steps are always plans the person approves with their own typed phrase (a phrase the app sends is ignored) and `protected` machines are refused; organization limits checked on every id; rate limits on registration, token, consent, MCP and tool calls; consent only from a signed-in browser session; metadata endpoints get open CORS, nothing else changes, CSP intact | `features/connect*.ts`, `app.ts` | `connect.test.ts` |
 | Connections: addresses checked (http only on your own network, no metadata addresses, no credentials), keys sealed and redacted from provider errors, administrators only; agents' sign-in answers rebuilt from an allow-list and the login runs in the agent container via the engine, never on the host; adapters enabled only if built in or installed from the signed catalog after the registry's integrity hash matched | `features/connect-catalog.ts`, `connect-connections.ts`, `connect-login.ts`, `connect-adapters.ts` | `connect-connections.test.ts`, `connect-login.test.ts`, `connect-adapters.test.ts` |
 | Updates: the service writes a request file (fixed shape); a root helper re-validates it, treats the shared folder as hostile (real-directory check, O_NOFOLLOW read, private log, rename-into-place), refuses older releases, checks the release's SHA-256, runs the installer's staged install with automatic rollback | `features/pin-update.ts`, `deploy/epaperclip-update.*`, `deploy/install.sh` | `deploy/test/run.sh update_helper` |
