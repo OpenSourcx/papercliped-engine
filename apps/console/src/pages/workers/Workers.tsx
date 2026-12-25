@@ -157,6 +157,7 @@ function reqChips(e: EnvView) {
   if (r.gpu) out.push("GPU");
   if (r.arch) out.push(r.arch);
   if (r.localModel) out.push(`model ${r.localModel}`);
+  if (r.memoryMb) out.push(`${gb(r.memoryMb)} per job`);
   if (r.minFreeMemMb) out.push(`${gb(r.minFreeMemMb)} free`);
   for (const t of r.tools ?? []) out.push(t);
   return out.length ? out.map((x) => <Chip key={x}><span className="font-mono">{x}</span></Chip>) : <Chip><Sparkles className="h-3 w-3" aria-hidden />No special needs</Chip>;

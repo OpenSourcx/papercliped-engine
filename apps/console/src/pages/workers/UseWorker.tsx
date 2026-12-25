@@ -21,13 +21,15 @@ export function UseWorkerModal({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [gpu, setGpu] = useState(false);
   const [arch, setArch] = useState("");
-  const [model, setModel] = useState("");
+  const [chosenModel, setModel] = useState("");
   const [tools, setTools] = useState<string[]>([]);
   const [minMem, setMinMem] = useState("");
   const [agentIds, setAgentIds] = useState<string[]>([]);
   const company = companyId || orgs.data?.[0]?.id || "";
   const agents = useAgents(company || null);
   const models = useMemo(() => [...new Set(adopted.flatMap((w) => (w.capabilities ? passedModels(w.capabilities) : [])))].sort(), [adopted]);
+  // A model that lost its passing check is no longer an option, so it must not be submitted either.
+  const model = models.includes(chosenModel) ? chosenModel : "";
   const arches = useMemo(() => [...new Set(adopted.flatMap((w) => (w.capabilities ? [w.capabilities.arch] : [])))].sort(), [adopted]);
   const create = useFabricAction(fabricApi.createEnvironment);
 
@@ -75,7 +77,7 @@ export function UseWorkerModal({ onClose }: { onClose: () => void }) {
           <label className="flex items-center gap-3 min-h-11 text-sm"><input type="checkbox" className="h-5 w-5 accent-(--accent)" checked={gpu} onChange={(e) => setGpu(e.target.checked)} />Needs a GPU</label>
           <div className="grid sm:grid-cols-2 gap-3">
             <Field label="Architecture" htmlFor="use-arch"><Select id="use-arch" value={arch} onChange={(e) => setArch(e.target.value)}><option value="">Any</option>{arches.map((a) => <option key={a} value={a}>{a}</option>)}</Select></Field>
-            <Field label="Local model" htmlFor="use-model" hint={models.length > 0 ? "Only models that passed the coding check on a worker. Leave empty for cloud models." : <>No model has passed the coding check yet. Drain a worker, run <code className="font-mono">sudo epaperclip-worker install-aider</code> and then <code className="font-mono">sudo epaperclip-worker qualify --model &lt;model-id&gt;</code> with a supported model it has pulled, and refresh its capabilities. Leave out sudo for a per-user install. Not needed for cloud models.</>}>
+            <Field label="Local model" htmlFor="use-model" hint={models.length > 0 ? "Only models that passed the coding check on a worker. Leave empty for cloud models." : <>No model has passed the coding check yet. Drain a worker, run <code className="font-mono">sudo epaperclip-worker install-aider</code> and then <code className="font-mono">sudo epaperclip-worker qualify --model &lt;model-id&gt;</code> with a supported model it has pulled. Then refresh its capabilities and select Stop draining, or it takes no jobs. Leave out sudo for a per-user install. Not needed for cloud models.</>}>
               <Select id="use-model" value={model} onChange={(e) => setModel(e.target.value)}><option value="">None needed</option>{models.map((m) => <option key={m} value={m}>{m}</option>)}</Select>
             </Field>
           </div>

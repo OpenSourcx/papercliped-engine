@@ -155,6 +155,13 @@ describe("workers list", () => {
   });
 });
 
+it("shows an environment's memory per job, and says so only when there really is no requirement", async () => {
+  handlers["GET /api/fabric"] = () => overview({ workers: [worker()], environments: [{ id: "e1", companyId: "c1", name: "Builds", workerId: null, requirements: { memoryMb: 3000 }, agents: [] }, { id: "e2", companyId: "c1", name: "Any", workerId: null, requirements: {}, agents: [] }] });
+  wrap(<WorkersPage />);
+  expect(await screen.findByText("2.9 GB per job")).toBeTruthy();
+  expect(screen.getAllByText("No special needs")).toHaveLength(1);
+});
+
 describe("worker detail", () => {
   const detail = (w = worker()) => {
     handlers["GET /api/fabric"] = () => overview({ workers: [w] });
@@ -350,6 +357,22 @@ describe("run agents on a worker", () => {
     expect(within(screen.getByLabelText("Local model")).getAllByRole("option").map((o) => o.textContent)).toEqual(["None needed", "passed:1b"]);
   });
 
+  it("does not submit a chosen model that has lost its passing check", async () => {
+    let w = worker();
+    handlers["GET /api/fabric"] = () => overview({ workers: [w] });
+    handlers["POST /api/fabric/environments"] = () => ({ environment: { id: "e1", companyId: "c1", name: "x", workerId: null, requirements: {}, agents: [] } });
+    const qc = client();
+    render(<QueryClientProvider client={qc}><MemoryRouter><UseWorkerModal onClose={() => {}} /></MemoryRouter></QueryClientProvider>);
+    await screen.findByRole("option", { name: "qwen2.5-coder:3b" });
+    fireEvent.change(screen.getByLabelText("Local model"), { target: { value: "qwen2.5-coder:3b" } });
+    w = worker({ capabilities: caps({ inference: { ...caps().inference!, qualifications: [] } }) });
+    await qc.invalidateQueries();
+    await waitFor(() => expect(screen.queryByRole("option", { name: "qwen2.5-coder:3b" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    await waitFor(() => expect(sent("POST", "/api/fabric/environments")).toHaveLength(1));
+    expect(sent("POST", "/api/fabric/environments")[0].body.requirements).toEqual({});
+  });
+
   it("has no way to type a model when none has passed, and says how to check one", async () => {
     handlers["GET /api/fabric"] = () => overview({ workers: [worker({ capabilities: caps({ inference: { ...caps().inference!, qualifications: [] } }) })] });
     wrap(<UseWorkerModal onClose={() => {}} />);
@@ -360,6 +383,7 @@ describe("run agents on a worker", () => {
     expect(screen.getByText(/epaperclip-worker qualify --model/)).toBeTruthy();
     expect(screen.getByText("sudo epaperclip-worker install-aider")).toBeTruthy();
     expect(screen.getByText("sudo epaperclip-worker qualify --model <model-id>")).toBeTruthy();
+    expect(screen.getByText(/refresh its capabilities and select Stop draining/)).toBeTruthy();
   });
 
   it("keeps the dialog open and says why when creation fails", async () => {
