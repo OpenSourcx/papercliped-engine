@@ -10,6 +10,10 @@ Usage:
   factory/bin/board list           the projects on the list
   factory/bin/board scan [DIR...]  find factory installs under DIR (default: your
                                    home folder) and add them to the list
+  factory/bin/board service [status | enable | disable | restart]
+                                   the main board as a service of your account: it starts when
+                                   you sign in. Installing Factory turns it on. `enable` takes
+                                   --port, --no-runner, --no-scan and --no-tailnet
 
 Options for serving:
   --port N       port to listen on (default 8700)
@@ -51,7 +55,7 @@ from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from factorylib import held, jobfile, jobhealth, tailnetconf
+from factorylib import held, jobfile, jobhealth, service, tailnetconf
 from factorylib.boardhttp import make_handler
 from factorylib.boardworkers import kick_runner, watch
 from factorylib.cli import fail
@@ -263,6 +267,8 @@ def main(argv):
         return
     if cmd == "list":
         return cmd_list()
+    if cmd == "service":
+        return service.main(rest)
     if cmd == "scan":
         return cmd_scan(rest)
     if cmd != "serve":

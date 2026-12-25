@@ -4,7 +4,7 @@ and this computer's own settings."""
 import html
 import time
 
-from factorylib import composio, keys, schema, settingscheck, settingsfile, signin, tailnetlink
+from factorylib import composio, keys, schema, service, settingscheck, settingsfile, signin, tailnetconf, tailnetlink
 from factorylib.backupstatus import backups_status, rclone_remotes
 from factorylib.boardaccess import OWNER
 from factorylib.boardrequest import Page, Route
@@ -206,12 +206,15 @@ def openrouter_back(request):
 
 
 def machine_info(request):
-    return {**machine(), "listening": request.board.tailnet_listening,
+    return {**machine(), "service": service.state(), "listening": request.board.tailnet_listening,
             "plugin": (HERE.factory / "plugins" / "tailnet").is_file()}
 
 
 def save_machine(request):
-    set_machine(str(request.data.get("serve", "")))
+    if isinstance(on := request.data.get("service"), bool):  # this board goes on as it is; the next sign-in differs
+        service.turn_on(now=False) if on else service.turn_off(now=False)
+    else:
+        set_machine(str(request.data.get("serve", "")))
     return machine_info(request)
 
 
@@ -227,8 +230,12 @@ def share(request):
             board.stop_tailnet()
     elif action == "disable":
         res = tailnetlink.disable(board.stop_tailnet)
+    elif action in {"sign-in-required", "sign-in-optional"}:
+        tailnetconf.save({**tailnetconf.load(), "sign_in": action.removeprefix("sign-in-")})
+        res = {**tailnet_state(request), "ok": True, "message": "Phones must sign in with GitHub now."
+               if action == "sign-in-required" else "Signing in with GitHub is optional now."}
     else:
-        raise SettingsError("action is enable or disable")
+        raise SettingsError("action is enable, disable, sign-in-required or sign-in-optional")
     return {**res, "listening": board.tailnet_listening}
 
 

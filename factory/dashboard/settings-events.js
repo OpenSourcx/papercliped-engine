@@ -145,6 +145,12 @@ $('settings').addEventListener('click', async (e) => {
       catch { sMsg('Select the link and copy it', 'warn') }
       return
     }
+    const auto = t.closest('[data-service]')
+    if (auto) {
+      S.machine = await api('api/machine', { service: auto.dataset.service === 'on' })
+      sMsg(S.machine.service.on ? 'The board starts when you sign in now.' : 'The board doesn’t start by itself any more.', 'good')
+      return renderSettings()
+    }
     const serve = t.closest('[data-serve]')
     if (serve) {
       S.machine = await api('api/machine', { serve: serve.dataset.serve })

@@ -34,8 +34,19 @@ function renderMachineTab() {
   return `<p class="s-note">A setting of this machine, not of the project (~/.factory/board.json). It’s saved as soon as you pick it and works at once, without a restart.</p>
     <div class="pick-grid two">${modes.map(([k, label, text]) => `<button class="pick-card ${m.serve === k ? 'on' : ''}" data-serve="${k}" aria-pressed="${m.serve === k}">
       <b>${label}</b><span>${text}</span></button>`).join('')}</div>
+    ${serviceCard(m.service)}
     <p class="s-note">Connected serve is the mode you picked. Whether your phone can really reach the board shows below.</p>
     ${m.plugin ? tailnetCard(S.tn) : '<p class="s-note">This install has no tailnet plugin. Update the factory to share the board on your tailnet.</p>'}`
+}
+
+// Whether the board starts by itself. Changing it here never stops the board you are looking at.
+function serviceCard(s) {
+  if (!s) return ''
+  const body = s.unavailable ? `<div class="detail">Not possible here: ${esc(s.unavailable)}.</div>`
+    : `<div><b>${s.on ? 'Starts when you sign in' : 'Doesn’t start by itself'}</b>
+        <button class="btn" data-service="${s.on ? 'off' : 'on'}">${s.on ? 'Turn off' : 'Turn on'}</button></div>
+      <div class="detail">${s.on && s.project ? `Runs from ${esc(s.project)}. ` : ''}Takes effect the next time you sign in; this board keeps running. To stop or start it now: <code>factory/bin/board service disable</code> or <code>enable</code>.</div>`
+  return `<div class="srow" style="margin-top:12px"><div class="lbl">Start the board by itself<small>a service of your account</small></div><div>${body}</div></div>`
 }
 
 // Sharing on your private tailnet: the real state, apart from the mode.
@@ -53,6 +64,13 @@ function tailnetCard(n) {
       <code style="user-select:all">${esc(n.url)}</code>
       <button class="btn" data-tncopy="${esc(n.url)}">Copy link</button></div>
       <div class="detail">Opens for: ${esc((n.allow || []).join(', ') || 'nobody yet')}. Private to your tailnet, never public.</div>`
+  }
+  if (n.sign_in && n.enabled) {
+    const must = n.sign_in === 'required'
+    html += `<div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <span><b>Sign in with GitHub:</b> ${must ? 'required on every device' : 'optional'}</span>
+      <button class="btn" data-tn="${must ? 'sign-in-optional' : 'sign-in-required'}" ${busy ? 'disabled' : ''}>${must ? 'Make it optional' : 'Require it'}</button></div>
+      <div class="detail">${must ? 'A phone shows nothing until its person signs in there, once.' : 'Require it to have every answer from a phone recorded under a checked GitHub account.'}</div>`
   }
   if (n.next) html += `<div class="detail" style="margin-top:6px"><b>Next:</b> ${esc(n.next)}</div>`
   if (n.error) html += `<div class="detail" style="margin-top:6px;color:var(--human)">${esc(n.error)}</div>`

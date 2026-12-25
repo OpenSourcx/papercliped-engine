@@ -21,6 +21,7 @@ Options:
   --ref REF      the fork version to update to (default origin/main; HEAD of
                  --from when installing)
   --no-fetch     don't fetch the fork first
+  --no-service   with --install: don't make the board a service that starts when you sign in
   --base COMMIT  with --adopt: the fork version the old install came from
                  (default: the one whose files match the project's best)
   --force        update even with jobs in progress; with --install, overwrite
@@ -284,6 +285,16 @@ def list_on_main_board(project):
             print("listed on the main board (factory/bin/board)")
 
 
+def board_service(project, after):
+    """`after-install` makes the board a service, unless you chose already; `after-update` restarts the
+    one that runs from this project. Best effort."""
+    board = project / "factory" / "bin" / "board"
+    if board.exists():
+        said = run(sys.executable, str(board), "service", after, check=False).stdout.decode().strip()
+        if said:  # a board from before there was a service says nothing here
+            print(said)
+
+
 def read_source(project):
     f = project / SOURCE_FILE
     return json.loads(f.read_text()) if f.exists() else None
@@ -340,6 +351,8 @@ def cmd_install(args):
     write_source(project, src, commit, "origin/main")
     list_on_main_board(project)
     print(f"installed the factory from {src.repo_name()} at {commit[:7]} into {project}")
+    if not args.get("--no-service"):
+        board_service(project, "after-install")
 
 
 def blob_id(data):
@@ -393,6 +406,8 @@ def cmd_adopt(args, project, src, commit, manifest):
           "run factory/bin/agent doctor and factory/checks.sh, then commit.")
     if conflicts:
         sys.exit(4)
+    if not args.get("--no-service"):
+        board_service(project, "after-install")
 
 
 def cmd_update(args, dry):
@@ -426,6 +441,7 @@ def cmd_update(args, dry):
           "run factory/bin/agent doctor and factory/checks.sh, then commit.")
     if conflicts:
         sys.exit(4)
+    board_service(project, "after-update")
 
 
 def modified(src, project, rec):
@@ -471,7 +487,7 @@ def cmd_diff(args):
 
 
 def main(argv):
-    flags = {"--install", "--adopt", "--check", "--status", "--diff", "--no-fetch", "--force"}
+    flags = {"--install", "--adopt", "--check", "--status", "--diff", "--no-fetch", "--force", "--no-service"}
     valued = {"--from", "--ref", "--base"}
     args, argv = {}, list(argv)
     while argv:
