@@ -10,6 +10,7 @@ export function healthOf(w: Worker): Health {
   if (w.disabled) return { kind: "off", label: "Disabled", detail: "No new work is scheduled here." };
   if (!w.online) return { kind: "warning", label: "Offline", detail: "It reconnects by itself when it can reach this host." };
   if (w.draining) return { kind: "paused", label: "Draining", detail: "Finishing current work; nothing new is scheduled." };
+  if (w.health?.stale) return { kind: "warning", label: "Stale", detail: "Connected, but its health readings stopped arriving." };
   const low = w.usage.freeMemMb !== null && w.usage.freeMemMb < 256;
   if (low) return { kind: "warning", label: "Low memory", detail: `${w.usage.freeMemMb} MB free.` };
   return { kind: "good", label: "Online", detail: "Ready for work." };

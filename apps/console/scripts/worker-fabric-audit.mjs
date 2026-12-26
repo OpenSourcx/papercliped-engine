@@ -18,10 +18,12 @@ const transports = [
   { provider: "custom", label: "Custom or existing network", available: false, detail: "Set EPC_FABRIC_PUBLIC_URL to use your own VPN, WireGuard or reverse proxy." },
 ];
 const pending = [{ id: "p1", name: "jetson-bench", verification: "K7QX-M2PD", fingerprint: "SHA256:aa11bb22cc33dd44", requestedAt: NOW, expiresAt: NOW + 12 * 60000, capabilities: caps({ hostname: "jetson-bench" }), remote: "100.93.29.31" }];
+const HEALTH = { cpu: { pct: 34, tempC: 52.2 }, memory: { totalMb: 7620, usedMb: 4600 }, disk: { totalGb: 229, freeGb: 150 }, gpu: { pct: 7, tempC: 53, memUsedMb: null, memTotalMb: null }, services: { ollama: "running", tailscaled: "failed" }, ollama: { answering: true, version: "0.40.15", loaded: [{ name: "qwen2.5-coder:3b", sizeMb: 2200 }] }, at: NOW - 5000, stale: false };
 const state = {};
 function reset(kind) {
   state.kind = kind;
   state.workers = kind === "empty" ? [] : [W(), W({ id: "w2", name: "Workshop NUC", online: false, lastSeen: NOW - 7200000, transport: { provider: "lan", address: "192.168.1.44" }, usage: { shellLeases: 0, inferenceRunning: 0, inferenceQueued: 0, loadAvg: null, freeMemMb: null }, capabilities: caps({ arch: "x64", gpu: { present: false }, inference: null, os: { name: "Debian", version: "12" }, cpu: { model: "Intel N100", cores: 4 }, memMb: 16384 }) }), W({ id: "w3", name: "Old laptop", state: "revoked", online: false, lastSeen: NOW - 86400000 * 5 })];
+  if (state.workers[0]) state.workers[0].health = HEALTH;
   state.pending = kind === "full" ? pending : [];
   state.pairings = [];
   state.arrived = false;
@@ -102,6 +104,7 @@ const scenes = [
   { id: "unavailable", kind: "missing", url: "/pve/datacenter/workers" },
   { id: "off", kind: "off", url: "/pve/datacenter/workers" },
   { id: "detail", kind: "full", url: "/pve/datacenter/workers/w1" },
+  { id: "detail-health", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: "Health" }).click(); } },
   { id: "detail-leases", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: /Leases/ }).click(); } },
   { id: "detail-activity", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: /Activity/ }).click(); } },
   { id: "revoke-confirm", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("button", { name: "Revoke", exact: true }).click(); await p.getByRole("dialog").waitFor(); } },

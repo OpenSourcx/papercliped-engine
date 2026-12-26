@@ -101,10 +101,17 @@ dependency):
 
 The host refuses a capability report that lacks the expected shape, keeps the last good one and records `caps.rejected`.
 Worker to host messages: `caps` (full capability report, on connect and on change), `hb` (heartbeat every 10 s with
-load, free memory, running jobs, inference queue depth), `ev` streams for output. Host to worker ops: `ws.ensure`,
+load, free memory, running jobs, inference queue depth), `health` (current readings, once on connect and then every 15 s,
+apart from `hb` so a slow reading never delays a heartbeat), `ev` streams for output. Host to worker ops: `ws.ensure`,
 `ws.remove`, `exec` (streamed `out`/`exit`), `cancel`, `caps.refresh`, `infer.status`, `drain`, `revoked`,
 `upgrade.check`. A worker holds no listening port for the host; it keeps the outbound connection and reconnects with
 jittered exponential backoff (1 s to 60 s). Already-paired workers never contact papercliped.co or Connect.
+
+`health` is display only: scheduling, leases, draining and memory limits never read it. The worker takes the readings as its
+own unprivileged user and puts no address, host name, user name or path in them. Loaded models keep the name Ollama gives
+them, which includes the registry for a model pulled from a private one. A value it can't read is `null`, never zero.
+The host copies only the known fields, turns wrong or impossible values into `null`, caps text and lists, stamps the reading
+with its own clock and keeps the latest one in memory only. The Control API (section 5) does not expose it.
 
 Pairing codes: `epw1.<base64url JSON>` carrying the host's fabric URL candidates, the host key fingerprint, a pairing
 id and a 160-bit secret. Single use, 15 minute lifetime, only the SHA-256 of the secret is stored. A pairing issued
@@ -156,7 +163,13 @@ Worker   = { id, name, state: "pending"|"adopted"|"revoked", online: boolean, dr
              fingerprint, version, lastSeen: number|null, connectedSince: number|null /* when the current connection was made */, transport: {provider, address},
              companies: string[]|null, shellSlots: number, inferenceSlots: number,
              usage: { shellLeases: number, inferenceRunning: number, inferenceQueued: number, loadAvg: number|null, freeMemMb: number|null },
-             capabilities: Capabilities|null /* null until the first report */ }
+             capabilities: Capabilities|null /* null until the first report */,
+             health: Health|null /* null while offline or before the first reading on this connection; older workers send none */ }
+Health   = { cpu:{pct, tempC}, memory:{totalMb, usedMb}, disk:{totalGb, freeGb} /* file system of the workspace root */,
+             gpu:{pct, tempC, memUsedMb, memTotalMb}|null /* null: no GPU */,
+             services:{ollama, tailscaled: "running"|"stopped"|"failed"|null},
+             ollama:{answering: boolean|null, version: string|null, loaded:{name, sizeMb}[]|null /* at most 8 */},
+             at: number /* host clock */, stale: boolean /* older than 45 s */ }   // every number may be null: could not be read
 Capabilities = { os:{name,version}, arch, hostname, cpu:{model,cores}, memMb, gpu:{present, name?, kind?: "jetson"|"nvidia"|"other"},
                  storage:{path,totalGb,freeGb}[], tools:{git?,gh?,node?,pnpm?,npm?,python?,uv?,docker?,make?,gcc?: string},
                  inference:{ runtime:"ollama", url, models:{name,sizeMb?}[], maxContext?: number }|null,

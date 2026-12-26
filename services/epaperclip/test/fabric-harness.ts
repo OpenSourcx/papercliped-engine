@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import type { Capabilities } from "@papercliped-engine/worker-fabric";
+import type { Capabilities, Health } from "@papercliped-engine/worker-fabric";
 import { FabricHub } from "../src/fabric/hub.ts";
 import { controlListener, workerListener } from "../src/fabric/listener.ts";
 import { StateStore } from "../src/state.ts";
@@ -28,6 +28,13 @@ export const fakeCaps = (root: string, over: Partial<Capabilities> = {}): Capabi
   storage: [], tools: { git: "2.43", node: "22" }, inference: null, networks: [], workspaceRoot: root, ...over,
 });
 
+export const fakeHealth = (over: Partial<Health> = {}): Health => ({
+  cpu: { pct: 12, tempC: 48 }, memory: { totalMb: 16384, usedMb: 4096 }, disk: { totalGb: 200, freeGb: 150 }, gpu: { pct: 5, tempC: 50, memUsedMb: null, memTotalMb: null },
+  services: { ollama: "running", tailscaled: "running" }, ollama: { answering: true, version: "0.40.15", loaded: [] }, ...over,
+});
+/** Stands in for a worker from before health readings: it never sends one. */
+export const noHealth = () => new Promise<Health>(() => {});
+
 export interface Host { hub: FabricHub; state: StateStore; stateDir: string; wl: Server; cl: Server; url: string; control: string; close(): Promise<void> }
 
 const listen = (s: Server, port = 0) => new Promise<number>((res) => s.listen(port, "127.0.0.1", () => res((s.address() as AddressInfo).port)));
@@ -49,7 +56,7 @@ export async function startHost(o: { stateDir?: string; port?: number; controlPo
 }
 
 export interface Worker { client: WorkerClient; files: WorkerFiles; dir: string; root: string }
-export function newWorker(o: { dir?: string; caps?: Partial<Capabilities>; name?: string } = {}): Worker {
+export function newWorker(o: { dir?: string; caps?: Partial<Capabilities>; name?: string; health?: () => Promise<Health>; healthMs?: number } = {}): Worker {
   const dir = o.dir ?? tmp("worker");
   const root = join(dir, "ws");
   mkdirSync(root, { recursive: true });
@@ -58,7 +65,7 @@ export function newWorker(o: { dir?: string; caps?: Partial<Capabilities>; name?
   c.workspaceRoot = root;
   if (o.name) c.name = o.name;
   files.saveConfig(c);
-  const client = new WorkerClient({ files, backoff: { minMs: 50, maxMs: 300 }, detect: async (cc) => fakeCaps(cc.workspaceRoot, o.caps), vitals: () => ({ loadAvg: 0, freeMemMb: o.caps?.memory?.availableMb ?? Math.floor((o.caps?.memMb ?? 16384) * 0.8), swapUsedMb: 0 }), tailscaleIp: async () => null, version: "test" });
+  const client = new WorkerClient({ files, backoff: { minMs: 50, maxMs: 300 }, detect: async (cc) => fakeCaps(cc.workspaceRoot, o.caps), vitals: () => ({ loadAvg: 0, freeMemMb: o.caps?.memory?.availableMb ?? Math.floor((o.caps?.memMb ?? 16384) * 0.8), swapUsedMb: 0 }), health: o.health ?? (async () => fakeHealth()), healthMs: o.healthMs, tailscaleIp: async () => null, version: "test" });
   return { client, files, dir, root };
 }
 

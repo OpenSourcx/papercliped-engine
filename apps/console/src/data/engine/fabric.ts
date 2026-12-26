@@ -22,6 +22,19 @@ export interface Capabilities {
   networks: { provider: "tailscale" | "lan" | "other"; address: string }[];
   workspaceRoot: string;
 }
+export type ServiceState = "running" | "stopped" | "failed";
+/** A worker's latest reading. `null` is a value the worker could not read, except `gpu: null`: there is no GPU. */
+export interface WorkerHealth {
+  cpu: { pct: number | null; tempC: number | null };
+  memory: { totalMb: number | null; usedMb: number | null };
+  disk: { totalGb: number | null; freeGb: number | null };
+  gpu: { pct: number | null; tempC: number | null; memUsedMb: number | null; memTotalMb: number | null } | null;
+  services: { ollama: ServiceState | null; tailscaled: ServiceState | null };
+  ollama: { answering: boolean | null; version: string | null; loaded: { name: string; sizeMb: number | null }[] | null };
+  /** When the host received it, and whether the host has missed three readings since. */
+  at: number;
+  stale: boolean;
+}
 export interface Worker {
   id: string;
   name: string;
@@ -40,6 +53,8 @@ export interface Worker {
   usage: { shellLeases: number; reservedMemoryMb?: number; swapUsedMb?: number | null; inferenceRunning: number; inferenceQueued: number; loadAvg: number | null; freeMemMb: number | null };
   /** null until the worker has made its first report. */
   capabilities: Capabilities | null;
+  /** null while offline or before the first reading; missing from a host that predates health. */
+  health?: WorkerHealth | null;
 }
 export interface Lease { id: string; workerId: string; companyId: string; agentId: string; runId: string; environmentId: string; workspace: string; state: "active" | "released" | "stopped" | "destroyed"; createdAt: number; releasedAt?: number; agentName?: string }
 export interface Pending { id: string; name: string; verification: string; fingerprint: string; requestedAt: number; expiresAt: number; capabilities: Capabilities | null; remote: string }
