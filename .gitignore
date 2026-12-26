@@ -5,6 +5,7 @@ audit.jsonl
 .env
 *.pem
 release/
+__pycache__/
 .claude/worktrees/
 
 /factory/jobs/
