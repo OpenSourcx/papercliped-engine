@@ -238,6 +238,7 @@ SH
 #!/bin/sh
 echo "curl \$*" >>"$H/log/system"
 for u; do :; done
+while [ -e "$H/slow" ]; do /bin/sleep 0.1; done
 case "\$u" in https://github.com/OpenSourcx/papercliped-engine/releases/download/v9.9.9/*) exec cat "$H/rel/\${u##*/}" ;; esac
 exit 22
 SH
@@ -357,6 +358,17 @@ release 8.2.0 BROKEN; ask update v9.9.9 | helper
 check "a version that doesn't stay up was tried" grep -q "going back" "$H/log/update"
 check "  and ends on the previous program" cmp "$H/before.mjs" "$H/opt/epaperclip-worker.mjs"
 check "  with the matching recorded version" grep -qx 8.0.0 "$H/opt/VERSION"
+release 8.1.0; : >"$H/log/system"; touch "$H/slow"
+ask update v9.9.9 >"$H/req"; "$H/helper" <"$H/req" >/dev/null 2>"$H/e1" & first=$!
+for i in $(seq 100); do grep -q '^curl' "$H/log/system" && break; /bin/sleep 0.1; done
+ask update v9.9.9 >"$H/req2"; "$H/helper" <"$H/req2" >/dev/null 2>"$H/e2" & second=$!
+for i in $(seq 100); do [ -s "$H/e2" ] && break; /bin/sleep 0.1; done
+check "a second update while the first is still downloading is refused" grep -q "already running" "$H/e2"
+check "  and downloads nothing" test "$(grep -c '^curl' "$H/log/system")" = 1
+ask logs worker >"$H/req"; "$H/helper" <"$H/req" >"$H/out" 2>"$H/err"; check "  while logs can still be read" grep -qx hi "$H/out"
+nocheck "  and the helper isn't replaced under it" grant --worker-id "$WID" --host-key "$FP"
+rm "$H/slow"; wait $first $second
+check "  and the first one installs, once" bash -c "grep -q '// build 8.1.0' '$H/opt/epaperclip-worker.mjs' && [ \$(grep -c systemd-run '$H/log/system') = 1 ]"
 . "$REPO/deploy/verify-release.sh"
 release 8.1.0; R="$H/rel"
 check "the verifier takes a worker release only when asked to" epc_verify_release "$R/epaperclip-worker-8.1.0.tar.gz" "$R/epaperclip-worker.manifest.json" "$R/epaperclip-worker.manifest.sig" "$KD/k.pub" "" "" worker

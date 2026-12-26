@@ -73,6 +73,8 @@ KEY="$(printf '%s=' "$KEY" | tr '_-' '/+')"
 [ "$(from_config workerId)" = "$WORKER_ID" ] || die "this machine was adopted under another worker id than $WORKER_ID."
 
 # ---- install: everything is prepared beside its place, and the sudo rule comes last
+# Not under an update that is still checking its files in this folder.
+[ ! -d "$DIR" ] || { exec 8>>"$DIR/update.lock" && flock -n 8; } || die "a worker update is running. Try again in a few minutes."
 NEW="$(mktemp -d "$DIR.new.XXXXXX")"
 trap 'rm -rf "$NEW" "$RULE.new"' EXIT
 chmod 0755 "$NEW"
