@@ -108,7 +108,8 @@ apart from `hb` so a slow reading never delays a heartbeat), `ev` streams for ou
 jittered exponential backoff (1 s to 60 s). Already-paired workers never contact papercliped.co or Connect.
 
 `health` is display only: scheduling, leases, draining and memory limits never read it. The worker takes the readings as its
-own unprivileged user and puts no address, host name, user name or path in them. A value it can't read is `null`, never zero.
+own unprivileged user and puts no address, host name, user name or path in them. Loaded models keep the name Ollama gives
+them, which includes the registry for a model pulled from a private one. A value it can't read is `null`, never zero.
 The host copies only the known fields, turns wrong or impossible values into `null`, caps text and lists, stamps the reading
 with its own clock and keeps the latest one in memory only. The Control API (section 5) does not expose it.
 
