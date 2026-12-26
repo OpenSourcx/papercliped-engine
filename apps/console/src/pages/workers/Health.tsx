@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Activity } from "lucide-react";
-import { BarMeter } from "../../ui/meters.tsx";
+import { Bar } from "../../ui/meters.tsx";
 import { Card, EmptyState, Notice, SectionTitle, Status } from "../../ui/primitives.tsx";
 import type { ServiceState, Worker } from "../../data/engine/fabric.ts";
 import { Fact } from "./Hardware.tsx";
@@ -14,12 +14,15 @@ const diskGb = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)} GB`;
 const degrees = (c: number | null) => (c === null ? NONE : `${Math.round(c)} °C`);
 const service = (s: ServiceState | null) => (s ? <Status kind={SERVICE[s]} label={WORD[s]} /> : NONE);
 
+/** A fact with a meter under its value, so it looks like the facts beside it. */
+const Meter = ({ label, pct, value }: { label: string; pct: number; value: string }) => <Fact label={label}><div className="mb-1.5 tabular-nums">{value}</div><Bar label={label} pct={pct} /></Fact>;
+
 /** A meter only when there is a ratio to show; otherwise the parts that are known, in words. */
 function Usage({ label, used, total, format, caption }: { label: string; used: number | null; total: number | null; format: (n: number) => string; caption?: string }) {
-  if (used !== null && total !== null) return <BarMeter label={label} pct={(used / total) * 100} value={caption ?? `${format(used)} of ${format(total)}`} />;
+  if (used !== null && total !== null) return <Meter label={label} pct={(used / total) * 100} value={caption ?? `${format(used)} of ${format(total)}`} />;
   return <Fact label={label}>{used === null && total === null ? NONE : used === null ? `${NONE}, ${format(total!)} in total` : `${format(used)}, total unavailable`}</Fact>;
 }
-const Percent = ({ label, pct }: { label: string; pct: number | null }) => (pct === null ? <Fact label={label}>{NONE}</Fact> : <BarMeter label={label} pct={pct} value={`${Math.round(pct)}%`} />);
+const Percent = ({ label, pct }: { label: string; pct: number | null }) => (pct === null ? <Fact label={label}>{NONE}</Fact> : <Meter label={label} pct={pct} value={`${Math.round(pct)}%`} />);
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return <Card className="p-4 sm:p-5"><SectionTitle>{title}</SectionTitle><dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">{children}</dl></Card>;

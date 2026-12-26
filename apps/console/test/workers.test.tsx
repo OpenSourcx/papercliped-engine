@@ -232,6 +232,12 @@ describe("worker detail", () => {
     expect(value("Loaded models")).toBe("qwen2.5-coder:3b (2.0 GB)");
     expect(screen.queryByText(/Unavailable/)).toBeNull();
   });
+  it("labels values with a meter like the values beside them, as pairs in the list", async () => {
+    await openHealth({ health: health() });
+    const labelOf = (label: string) => screen.getByText(label, { selector: "dt" });
+    for (const [metered, plain] of [["CPU in use", "CPU temperature"], ["GPU in use", "GPU temperature"]] as const) expect(labelOf(metered).className).toBe(labelOf(plain).className);
+    for (const m of screen.getAllByRole("meter")) expect(m.closest("dd")!.previousElementSibling!.textContent).toBe(m.getAttribute("aria-label"));
+  });
   it("says Unavailable for each value it could not read, with no meter and no zero", async () => {
     await openHealth({ health: health({ cpu: { pct: null, tempC: null }, memory: { totalMb: null, usedMb: null }, disk: { totalGb: null, freeGb: null }, gpu: { pct: null, tempC: null, memUsedMb: null, memTotalMb: null }, services: { ollama: null, tailscaled: null }, ollama: { answering: null, version: null, loaded: null } }) });
     for (const label of ["CPU in use", "CPU temperature", "Memory in use", "Workspace disk in use", "GPU in use", "GPU temperature", "GPU memory in use", "Ollama service", "Tailscale service", "Ollama", "Ollama version", "Loaded models"]) expect(value(label)).toBe("Unavailable");
