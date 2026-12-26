@@ -31,7 +31,18 @@ while [ $# -gt 0 ]; do
 done
 [ "$(id -u)" = 0 ] || die "run as root (sudo)."
 
+# An update started from the console works in this folder. The helper holds the lock until the update's own unit runs, so
+# looking at the lock first and the unit second leaves no gap between them.
+no_update() {
+  if [ ! -d "$DIR" ] || { exec 8>>"$DIR/update.lock" && flock -n 8; }; then
+    systemctl is-active --quiet epaperclip-worker-update.service || return 0
+  fi
+  echo "epaperclip-worker: a worker update is running. Nothing was changed. Try again in a few minutes." >&2
+  exit 1
+}
+
 if [ "$MODE" = remove ]; then
+  no_update
   rm -f "$RULE"; rm -rf "$DIR"
   say "removed the root helper and its sudo rule. The worker keeps running; the host can no longer manage this machine."
   exit 0
@@ -73,8 +84,7 @@ KEY="$(printf '%s=' "$KEY" | tr '_-' '/+')"
 [ "$(from_config workerId)" = "$WORKER_ID" ] || die "this machine was adopted under another worker id than $WORKER_ID."
 
 # ---- install: everything is prepared beside its place, and the sudo rule comes last
-# Not under an update that is still checking its files in this folder.
-[ ! -d "$DIR" ] || { exec 8>>"$DIR/update.lock" && flock -n 8; } || die "a worker update is running. Try again in a few minutes."
+no_update
 NEW="$(mktemp -d "$DIR.new.XXXXXX")"
 trap 'rm -rf "$NEW" "$RULE.new"' EXIT
 chmod 0755 "$NEW"
