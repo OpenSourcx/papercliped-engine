@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { caps, overview, worker } from "./workers.fixtures.ts";
+import { caps, health, overview, worker } from "./workers.fixtures.ts";
 
 let live = true;
 vi.mock("../src/data/store.tsx", () => ({ useEngine: () => ({ live, setup: { deviceName: "pve" } }) }));
@@ -120,6 +120,14 @@ describe("workers list", () => {
     expect(screen.getByText("Revoked", { selector: "h2 span" })).toBeTruthy();
   });
 
+  it("says Stale on the card of a connected worker whose readings stopped", async () => {
+    handlers["GET /api/fabric"] = () => overview({ workers: [worker({ health: health({ stale: true }) })] });
+    wrap(<WorkersPage />);
+    const card = (await screen.findByRole("link", { name: "Orion" })).closest("div.relative")!;
+    expect(within(card as HTMLElement).getByText("Stale")).toBeTruthy();
+    expect(within(card as HTMLElement).queryByText("Online")).toBeNull();
+  });
+
   it("shows a worker that has not reported hardware yet without inventing any", async () => {
     handlers["GET /api/fabric"] = () => overview({ workers: [worker({ capabilities: null, online: false, lastSeen: null })] });
     wrap(<WorkersPage />);
@@ -194,6 +202,72 @@ describe("worker detail", () => {
     expect(screen.getByText("Builder bot")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));
     expect(await screen.findByText("worker.adopted")).toBeTruthy();
+  });
+
+  const openHealth = async (over: Parameters<typeof worker>[0]) => {
+    detail(worker(over));
+    fireEvent.click(await screen.findByRole("tab", { name: "Health" }));
+  };
+  const value = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling!.textContent;
+  const meter = (label: string) => screen.getByRole("meter", { name: label });
+
+  it("shows every value of a health reading and its age by the host's clock", async () => {
+    // The browser's clock is an hour off; the age must not be.
+    const at = Date.now() - 3_600_000;
+    await openHealth({ lastSeen: at + 12_000, health: health({ at }) });
+    expect(screen.getByText(/Reading received 12 s ago/)).toBeTruthy();
+    expect(meter("CPU in use").getAttribute("aria-valuenow")).toBe("34");
+    expect(value("CPU temperature")).toBe("52 °C");
+    expect(meter("Memory in use").getAttribute("aria-valuenow")).toBe("25");
+    expect(screen.getByText("2.0 GB of 8.0 GB")).toBeTruthy();
+    expect(meter("Workspace disk in use").getAttribute("aria-valuenow")).toBe("34");
+    expect(screen.getByText("150 GB free of 229 GB")).toBeTruthy();
+    expect(meter("GPU in use").getAttribute("aria-valuenow")).toBe("7");
+    expect(value("GPU temperature")).toBe("53 °C");
+    expect(screen.getByText("1.0 GB of 4.0 GB")).toBeTruthy();
+    expect(value("Ollama service")).toBe("Running");
+    expect(value("Tailscale service")).toBe("Failed");
+    expect(value("Ollama")).toBe("Answering");
+    expect(value("Ollama version")).toBe("0.40.15");
+    expect(value("Loaded models")).toBe("qwen2.5-coder:3b (2.0 GB)");
+    expect(screen.queryByText(/Unavailable/)).toBeNull();
+  });
+  it("says Unavailable for each value it could not read, with no meter and no zero", async () => {
+    await openHealth({ health: health({ cpu: { pct: null, tempC: null }, memory: { totalMb: null, usedMb: null }, disk: { totalGb: null, freeGb: null }, gpu: { pct: null, tempC: null, memUsedMb: null, memTotalMb: null }, services: { ollama: null, tailscaled: null }, ollama: { answering: null, version: null, loaded: null } }) });
+    for (const label of ["CPU in use", "CPU temperature", "Memory in use", "Workspace disk in use", "GPU in use", "GPU temperature", "GPU memory in use", "Ollama service", "Tailscale service", "Ollama", "Ollama version", "Loaded models"]) expect(value(label)).toBe("Unavailable");
+    expect(screen.queryByRole("meter")).toBeNull();
+  });
+  it("shows the known half of a value without a meter", async () => {
+    await openHealth({ health: health({ memory: { totalMb: 8192, usedMb: null }, disk: { totalGb: null, freeGb: 150 } }) });
+    expect(value("Memory in use")).toBe("Unavailable, 8.0 GB in total");
+    expect(value("Workspace disk")).toBe("150 GB free, total unavailable");
+    expect(screen.queryByRole("meter", { name: "Memory in use" })).toBeNull();
+  });
+  it("does not round a nearly full disk to nothing free", async () => {
+    await openHealth({ health: health({ disk: { totalGb: 229, freeGb: 0.2 } }) });
+    expect(screen.getByText("0.2 GB free of 229 GB")).toBeTruthy();
+  });
+  it.each([
+    ["offline", { online: false, health: null }, /Readings resume when it reconnects/],
+    ["connected with nothing received", { health: null }, /first reading arrives within about 15 seconds\. An older worker needs an update/],
+    ["connected to a host that predates health", {}, /first reading arrives within about 15 seconds/],
+    ["stale", { health: health({ stale: true }) }, /These readings are old/],
+    ["without a GPU", { health: health({ gpu: null }) }, /No GPU in this computer/],
+    ["whose Ollama does not answer", { health: health({ ollama: { answering: false, version: null, loaded: null } }) }, /Not answering/],
+    ["with no models loaded", { health: health({ ollama: { answering: true, version: "0.40.15", loaded: [] } }) }, /No models loaded/],
+  ] as const)("explains the health of a worker that is %s in its own words", async (_name, over, text) => {
+    await openHealth(over as Parameters<typeof worker>[0]);
+    for (const t of [/Readings resume when it reconnects/, /first reading arrives within/, /These readings are old/, /No GPU in this computer/, /Not answering/, /No models loaded/]) {
+      expect(screen.queryAllByText(t).length > 0).toBe(text.source.includes(t.source));
+    }
+    expect(screen.queryByText("Unavailable")).toBeNull();
+  });
+  it("keeps showing the last values of a stale reading, with their age", async () => {
+    const lastSeen = Date.now();
+    await openHealth({ lastSeen, health: health({ at: lastSeen - 120_000, stale: true }) });
+    expect(screen.getByText(/The last one arrived 2 min ago/)).toBeTruthy();
+    expect(screen.getByText("Computer, last known")).toBeTruthy();
+    expect(meter("CPU in use")).toBeTruthy();
   });
 
   it("drains and disables through PATCH", async () => {
@@ -406,6 +480,19 @@ describe("helpers", () => {
     expect(healthOf(worker({ disabled: true })).label).toBe("Disabled");
     expect(healthOf(worker({ state: "revoked" })).kind).toBe("critical");
     expect(healthOf(worker({ usage: { shellLeases: 0, inferenceRunning: 0, inferenceQueued: 0, loadAvg: 0, freeMemMb: 100 } })).label).toBe("Low memory");
+  });
+  it("calls only a connected, undrained worker with an old reading Stale", () => {
+    const stale = health({ stale: true });
+    const low = { ...worker().usage, freeMemMb: 100 };
+    expect(healthOf(worker({ health: stale }))).toMatchObject({ label: "Stale", kind: "warning" });
+    expect(healthOf(worker({ health: stale, usage: low })).label).toBe("Stale");
+    expect(healthOf(worker({ health: health(), usage: low })).label).toBe("Low memory");
+    expect(healthOf(worker({ health: health() })).label).toBe("Online");
+    expect(healthOf(worker({ health: null })).label).toBe("Online");
+    expect(healthOf(worker()).label).toBe("Online"); // no `health` field at all
+    expect(healthOf(worker({ health: stale, online: false })).label).toBe("Offline");
+    expect(healthOf(worker({ health: stale, draining: true })).label).toBe("Draining");
+    expect(healthOf(worker({ health: stale, disabled: true })).label).toBe("Disabled");
   });
   it("counts down and ends", () => {
     expect(countdown(1000 + 90_000, 1000)).toBe("1:30");

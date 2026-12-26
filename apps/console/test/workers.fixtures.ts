@@ -1,4 +1,4 @@
-import type { Capabilities, FabricOverview, Worker } from "../src/data/engine/fabric.ts";
+import type { Capabilities, FabricOverview, Worker, WorkerHealth } from "../src/data/engine/fabric.ts";
 
 export const caps = (over: Partial<Capabilities> = {}): Capabilities => ({
   os: { name: "Ubuntu", version: "22.04" },
@@ -32,6 +32,18 @@ export const worker = (over: Partial<Worker> = {}): Worker => ({
   inferenceSlots: 1,
   usage: { shellLeases: 2, inferenceRunning: 1, inferenceQueued: 0, loadAvg: 1.5, freeMemMb: 3000 },
   capabilities: caps(),
+  ...over,
+});
+
+export const health = (over: Partial<WorkerHealth> = {}): WorkerHealth => ({
+  cpu: { pct: 34, tempC: 52.2 },
+  memory: { totalMb: 8192, usedMb: 2048 },
+  disk: { totalGb: 229, freeGb: 150 },
+  gpu: { pct: 7, tempC: 53, memUsedMb: 1024, memTotalMb: 4096 },
+  services: { ollama: "running", tailscaled: "failed" },
+  ollama: { answering: true, version: "0.40.15", loaded: [{ name: "qwen2.5-coder:3b", sizeMb: 2048 }] },
+  at: Date.now(),
+  stale: false,
   ...over,
 });
 
