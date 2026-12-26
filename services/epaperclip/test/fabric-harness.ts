@@ -56,7 +56,7 @@ export async function startHost(o: { stateDir?: string; port?: number; controlPo
 }
 
 export interface Worker { client: WorkerClient; files: WorkerFiles; dir: string; root: string }
-export function newWorker(o: { dir?: string; caps?: Partial<Capabilities>; name?: string; health?: () => Promise<Health>; healthMs?: number } = {}): Worker {
+export function newWorker(o: { dir?: string; caps?: Partial<Capabilities>; name?: string; health?: () => Promise<Health>; healthMs?: number; now?: () => number; helper?: (request: string) => Promise<string>; exit?: () => void; version?: string } = {}): Worker {
   const dir = o.dir ?? tmp("worker");
   const root = join(dir, "ws");
   mkdirSync(root, { recursive: true });
@@ -65,7 +65,7 @@ export function newWorker(o: { dir?: string; caps?: Partial<Capabilities>; name?
   c.workspaceRoot = root;
   if (o.name) c.name = o.name;
   files.saveConfig(c);
-  const client = new WorkerClient({ files, backoff: { minMs: 50, maxMs: 300 }, detect: async (cc) => fakeCaps(cc.workspaceRoot, o.caps), vitals: () => ({ loadAvg: 0, freeMemMb: o.caps?.memory?.availableMb ?? Math.floor((o.caps?.memMb ?? 16384) * 0.8), swapUsedMb: 0 }), health: o.health ?? (async () => fakeHealth()), healthMs: o.healthMs, tailscaleIp: async () => null, version: "test" });
+  const client = new WorkerClient({ files, backoff: { minMs: 50, maxMs: 300 }, detect: async (cc) => fakeCaps(cc.workspaceRoot, o.caps), vitals: () => ({ loadAvg: 0, freeMemMb: o.caps?.memory?.availableMb ?? Math.floor((o.caps?.memMb ?? 16384) * 0.8), swapUsedMb: 0 }), health: o.health ?? (async () => fakeHealth()), healthMs: o.healthMs, tailscaleIp: async () => null, version: o.version ?? "test", now: o.now, helper: o.helper, exit: o.exit });
   return { client, files, dir, root };
 }
 

@@ -2,6 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { LIMITS, ServerHandshake, fingerprint, generateIdentity, select, sha256hex, verificationString, newPairingSecret, encodePairing, recommendModels, usableMemory, type Candidate, type Capabilities, type Health, type Heartbeat, type Identity, type Requirements, type Transport, endpointsFor, type SchedRequest } from "@papercliped-engine/worker-fabric";
 import type { StateStore } from "../state.ts";
 import { HttpError } from "../http.ts";
+import { DISRUPTIVE_ACTIONS, MODEL_CATALOG, installedModel, isManageAction, manageText, pullRefusal, signWith, validManageArg, type ManageAction } from "@papercliped-engine/worker-fabric";
+import { redactLog } from "./redact.ts";
 import { cleanHealth, modelErrors, reservationMb, requirementErrors, validCapabilities, validLoadedModels, workerLimits } from "@papercliped-engine/worker-fabric";
 
 /**
@@ -32,6 +34,8 @@ export interface WorkerRec {
   transport: { provider: string; address: string } | null;
   /** Workspace paths of destroyed leases whose files are still to be removed. No new lease may use them until then. */
   cleanup: string[];
+  /** Time of the last management request signed for this worker. Each new one is later, whatever the clock does. */
+  managedAt?: number;
 }
 interface PairingRec { id: string; name: string; hash: string; createdAt: number; expiresAt: number; companies: string[] | null; by: string; state?: "used" | "cancelled"; endedAt?: number; workerId?: string }
 /** What a lease reserves. Leases from before reservations were stored are charged by the same rule as new ones. */
@@ -96,6 +100,24 @@ export interface HubOptions {
 
 const SETTING = "fabric";
 const AUDIT_MAX = 600;
+/** Management records that nothing else in the list may push out, and how many refused outsiders are kept beside them. */
+const MANAGE = "manage.";
+const MANAGE_KEEP = 200;
+const OUTSIDER = "management.refused";
+const OUTSIDER_KEEP = 50;
+/** How long a restart or update may keep "Stop draining" closed when the worker doesn't come back. */
+const HOLD_MS = 5 * 60_000;
+/** How long the host waits for each answer. */
+const MANAGE_WAIT_MS: Record<ManageAction, number> = { "restart-worker": 15_000, "restart-ollama": 130_000, "model-pull": 12 * 3600_000, "model-remove": 60_000, logs: 40_000, update: 330_000 };
+/** The most log text a browser gets, in bytes. */
+const MAX_LOG = 64 * 1024;
+const NO_MANAGEMENT: Record<string, string> = {
+  no_helper: "Management isn't available on this worker: its root helper isn't installed.",
+  user_install: "A worker installed with --user can't be managed: root can't trust a program that the worker's own user can change.",
+  unsupported: "Only Linux workers can be managed.",
+};
+/** A disruptive action that isn't over yet. `until` is null while its answer is awaited. */
+interface Hold { action: ManageAction; conn: Conn; until: number | null }
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const sanitizeKey = (s: string) => s.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[.-]+/, "").slice(0, 64) || "x";
 const eq = (a: string, b: string) => {
@@ -117,6 +139,9 @@ export class FabricHub {
   /** Workspace removals in flight, by worker and path. */
   private readonly removing = new Map<string, Promise<void>>();
   private readonly resuming = new Map<string, Promise<LeaseRec>>();
+  private readonly holds = new Map<string, Hold>();
+  /** Workers with a model download running. */
+  private readonly pulls = new Set<string>();
   private readonly transports: () => Transport[];
   private sweepTimer: NodeJS.Timeout | null = null;
   private readonly unauthed = new Map<string, number>();
@@ -160,17 +185,31 @@ export class FabricHub {
 
   // ---- audit and events
 
-  audit(actor: string, action: string, workerId?: string, detail?: string) {
-    this.mutate((s) => {
+  audit(actor: string, action: string, workerId?: string, detail?: string): number {
+    const n = this.mutate((s) => {
       s.seq += 1;
       s.audit.push({ n: s.seq, at: this.now(), actor, action, ...(workerId ? { workerId } : {}), ...(detail ? { detail: detail.slice(0, 300) } : {}) });
-      if (s.audit.length > AUDIT_MAX) s.audit.splice(0, s.audit.length - AUDIT_MAX);
+      let extra = s.audit.length - AUDIT_MAX;
+      if (extra > 0) {
+        const kept = new Set(s.audit.filter((e) => e.action.startsWith(MANAGE)).slice(-MANAGE_KEEP));
+        s.audit = s.audit.filter((e) => extra <= 0 || kept.has(e) || extra-- <= 0);
+      }
+      return s.seq;
     });
     this.emit("audit", { action, workerId });
+    return n;
   }
-  auditList(o: { after?: number; limit?: number; workerId?: string } = {}): { events: AuditRec[]; latest: number } {
+  /** Someone who may not manage workers asked to. Only the newest are kept, so asking often can't wash other records away. */
+  refusedOutsider(actor: string, workerId: string, why: string) {
+    this.mutate((s) => {
+      const old = new Set(s.audit.filter((e) => e.action === OUTSIDER).slice(0, -(OUTSIDER_KEEP - 1)));
+      if (old.size) s.audit = s.audit.filter((e) => !old.has(e));
+    });
+    this.audit(actor, OUTSIDER, workerId, why);
+  }
+  auditList(o: { after?: number; limit?: number; workerId?: string; management?: boolean } = {}): { events: AuditRec[]; latest: number } {
     const s = this.read();
-    let ev = s.audit.filter((e) => e.n > (o.after ?? 0) && (!o.workerId || e.workerId === o.workerId));
+    let ev = s.audit.filter((e) => e.n > (o.after ?? 0) && (!o.workerId || e.workerId === o.workerId) && (!o.management || e.action.startsWith(MANAGE)));
     ev = ev.slice(-(Math.min(Math.max(o.limit ?? 200, 1), 500)));
     return { events: ev, latest: s.seq };
   }
@@ -504,6 +543,7 @@ export class FabricHub {
       case "caps": {
         const caps = m.caps;
         if (!validCapabilities(caps)) { this.audit("worker", "caps.rejected", conn.workerId, "malformed capability report"); break; }
+        const before = this.worker(conn.workerId)?.version;
         this.mutate((s) => {
           const w = s.workers[conn.workerId];
           if (!w) return;
@@ -517,6 +557,8 @@ export class FabricHub {
           const prov = (caps.networks ?? []).find((n) => n.address && w.transport?.address.includes(n.address));
           if (prov && w.transport) w.transport.provider = prov.provider;
         });
+        const after = this.worker(conn.workerId)?.version;
+        if (before && after && before !== after) this.audit("worker", "worker.version", conn.workerId, `${before} to ${after}`);
         this.audit("worker", "caps.update", conn.workerId, `${caps.arch} ${caps.cpu.cores} cores ${caps.inference?.models.length ?? 0} models`);
         this.emit("worker", { id: conn.workerId });
         break;
@@ -560,6 +602,8 @@ export class FabricHub {
   updateWorker(by: string, id: string, patch: { name?: unknown; companies?: unknown; shellSlots?: unknown; inferenceSlots?: unknown; drain?: unknown; disabled?: unknown }) {
     const w = this.worker(id);
     if (!w || w.state !== "adopted") throw new HttpError(404, "not_found", "No such worker.");
+    const hold = patch.drain === false && this.held(id);
+    if (hold) throw new HttpError(409, "under_way", `${hold.action} is still under way on this worker. Stop draining when it is done.`);
     const changes: string[] = [];
     this.mutate((s) => {
       const r = s.workers[id]!;
@@ -639,6 +683,121 @@ export class FabricHub {
     const result = await this.call(id, "inference.install", { action, ...(model ? { model } : {}) }, 15 * 60_000);
     this.audit("worker", "inference.install", id, `${action}${model ? ` ${model}` : ""}`);
     return result;
+  }
+
+  // ---- management (docs/WORKER-FABRIC.md section 3)
+
+  /** The disruptive action still under way on a worker: until its answer, and for a restart until the worker connects again. */
+  private held(id: string): Hold | undefined {
+    const hold = this.holds.get(id);
+    if (!hold || hold.until === null) return hold;
+    const conn = this.conns.get(id);
+    if (this.now() < hold.until && (!conn || conn === hold.conn)) return hold;
+    this.holds.delete(id);
+    return undefined;
+  }
+
+  /** What keeps every management action except reading logs from starting now, or null. */
+  private occupied(id: string): string | null {
+    const hold = this.held(id);
+    if (hold) return `${hold.action} is still under way on this worker.`;
+    return this.pulls.has(id) ? "A model download is still running on this worker." : null;
+  }
+
+  /** Why a restart, update or model removal would interrupt something, or null when the worker is drained and idle. */
+  private notIdle(w: WorkerRec): string | null {
+    const leases = this.leases(w.id).filter((l) => l.state === "active" || l.releasing).length;
+    const hb = this.conns.get(w.id)?.hb;
+    const why = [
+      ...(leases ? [`${leases} ${leases === 1 ? "lease is" : "leases are"} still active or stopping`] : []),
+      ...(!hb ? ["the worker hasn't said yet whether a model is answering"] : hb.inferenceRunning + hb.inferenceQueued > 0 ? ["a model is still answering"] : []),
+    ].join(", and ");
+    if (!w.draining) return `Drain this worker first${why ? `: ${why}` : ""}.`;
+    return why ? `Wait until this worker is idle: ${why}.` : null;
+  }
+
+  /** What the Manage tab shows. The host refuses by the same rules when a request arrives. */
+  management(id: string, release: string | null) {
+    const w = this.worker(id)!;
+    const caps = reported(w);
+    return {
+      hostKey: this.hostKey().fingerprint, release, occupied: this.occupied(id), notIdle: this.notIdle(w),
+      pullable: caps ? MODEL_CATALOG.filter((m) => !pullRefusal(caps, m.id)).map((m) => ({ id: m.id, label: m.label, sizeGb: m.sizeGb })) : [],
+      records: this.auditList({ workerId: id, management: true, limit: 20 }).events,
+    };
+  }
+
+  /** Checks one request against everything the host knows, and gives back the argument to sign. */
+  private admitManage(id: string, action: unknown, given: unknown, release: string | null): { action: ManageAction; arg: string } {
+    const no = (status: number, code: string, why: string) => new HttpError(status, code, why);
+    if (!isManageAction(action)) throw no(400, "unknown_action", "Unknown action.");
+    if (action === "update" && !release) throw no(409, "no_release", "This host doesn't run a released version, so it can't tell which worker release belongs to it.");
+    if (given !== undefined && !["model-pull", "model-remove", "logs"].includes(action)) throw no(400, "bad_argument", `${action} takes no argument.`);
+    const arg = action === "update" ? release! : given === undefined ? "-" : given;
+    if (typeof arg !== "string" || !validManageArg(action, arg)) throw no(400, "bad_argument", "Bad argument for this action.");
+    const w = this.worker(id);
+    if (!w) throw no(404, "not_found", "No such worker.");
+    if (w.state !== "adopted") throw no(409, "revoked", "This worker was revoked.");
+    if (!this.online(id)) throw no(409, "offline", "The worker is offline.");
+    const caps = reported(w);
+    if (caps?.management !== "available") throw no(409, "management_unavailable", NO_MANAGEMENT[caps?.management ?? ""] ?? "This worker's version can't be managed yet. Install a newer one on it first.");
+    const busy = action === "logs" ? null : this.occupied(id);
+    if (busy) throw no(409, "under_way", busy);
+    const working = DISRUPTIVE_ACTIONS.includes(action) ? this.notIdle(w) : null;
+    if (working) throw no(409, "not_idle", working);
+    const unfit = action === "model-pull" ? pullRefusal(caps, arg) : null;
+    if (unfit) throw no(409, "model_refused", unfit);
+    if (action === "model-remove" && !installedModel(caps, arg)) throw no(409, "model_refused", `${arg} isn't installed on this worker.`);
+    return { action, arg };
+  }
+
+  /**
+   * One management request, signed for one worker and good for one use. It leaves exactly one record, which says "result
+   * unknown" from the moment it is sent until the worker answers, so a lost answer or a stopped host never reads as success.
+   */
+  async manage(by: string, id: string, asked: unknown, given: unknown, release: string | null): Promise<{ started?: true; text?: string }> {
+    const record = `${MANAGE}${isManageAction(asked) ? asked : "unknown"}`;
+    let admitted: { action: ManageAction; arg: string };
+    try {
+      admitted = this.admitManage(id, asked, given, release);
+    } catch (e) {
+      const about = isManageAction(asked) && typeof given === "string" && validManageArg(asked, given) ? `${given}: ` : "";
+      this.audit(by, record, id, `${about}refused. ${(e as Error).message}`);
+      throw e;
+    }
+    const { action, arg } = admitted;
+    const about = arg === "-" ? "" : `${arg}: `;
+    const conn = this.conns.get(id)!;
+    const at = this.mutate((s) => { const w = s.workers[id]!; return (w.managedAt = Math.max(this.now(), (w.managedAt ?? 0) + 1)); });
+    const n = this.audit(by, record, id, `${about}result unknown`);
+    const result = (detail: string) => {
+      this.mutate((s) => { const e = s.audit.find((x) => x.n === n); if (e) e.detail = `${about}${detail}`.slice(0, 300); });
+      this.emit("audit", { action: record, workerId: id });
+    };
+    const hold: Hold | null = DISRUPTIVE_ACTIONS.includes(action) ? { action, conn, until: null } : null;
+    if (hold) this.holds.set(id, hold);
+    if (action === "model-pull") this.pulls.add(id);
+    const text = manageText({ workerId: id, at, action, arg });
+    const answer = this.call<{ text?: unknown } | null>(id, "manage", { text, sig: signWith(this.host, Buffer.from(text)) }, MANAGE_WAIT_MS[action]).then((r) => {
+      this.pulls.delete(id);
+      // A restart or update has only started when the worker answers.
+      if (hold && (action === "restart-worker" || action === "update")) hold.until = this.now() + HOLD_MS;
+      else if (hold) this.holds.delete(id);
+      result(action === "update" ? "started" : "done");
+      return action === "logs" ? { text: Buffer.from(redactLog(typeof r?.text === "string" ? r.text : "")).subarray(-MAX_LOG).toString("utf8") } : {};
+    }, (e: Error) => {
+      this.pulls.delete(id);
+      const answered = e instanceof HttpError && e.code === "worker_error";
+      if (hold && answered) this.holds.delete(id);
+      else if (hold) hold.until = this.now() + HOLD_MS;
+      const why = redactLog(e.message);
+      // A log request's error could quote the log.
+      result(!answered ? `result unknown. ${why}` : action === "logs" ? "failed" : `failed. ${why}`);
+      throw answered ? new HttpError(502, "worker_error", why) : new HttpError(504, "result_unknown", `The result is unknown. ${why}`);
+    });
+    if (action !== "model-pull") return answer;
+    answer.catch(() => {}); // its result is in the record
+    return { started: true };
   }
 
   // ---- control tokens (per organization)

@@ -21,7 +21,7 @@ const num = (v: string | null): number | undefined => {
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 };
 
-function installedVersion(ctx: FeatureCtx): string | null {
+export function installedVersion(ctx: FeatureCtx): string | null {
   try {
     return readFileSync(runtimeFor(ctx.state).opts.update?.versionFile ?? "/opt/epaperclip/VERSION", "utf8").trim() || null;
   } catch {

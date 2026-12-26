@@ -3,6 +3,8 @@ import type { FabricHub } from "../fabric/hub.ts";
 import type { FabricEnvironments } from "../fabric/engine.ts";
 import { detectTransports, type Transport } from "@papercliped-engine/worker-fabric";
 import type { FeatureCtx } from "./index.ts";
+import { installedVersion } from "./activity.ts";
+import { RELEASE_TAG } from "@papercliped-engine/worker-fabric";
 
 /**
  * The Worker Fabric in the console (docs/WORKER-FABRIC.md section 4). Proxmox administrators only; every change is
@@ -21,6 +23,12 @@ export { detectTransports };
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** The tag of the release this host runs, or null for a build that isn't a release. */
+function releaseTag(ctx: FeatureCtx): string | null {
+  const tag = `v${(installedVersion(ctx) ?? "").replace(/^v/, "")}`;
+  return RELEASE_TAG.test(tag) ? tag : null;
+}
+
 export async function fabricRoutes(ctx: FeatureCtx): Promise<boolean> {
   const { path, method } = ctx;
   if (path !== "/api/fabric" && !path.startsWith("/api/fabric/")) return false;
@@ -28,11 +36,22 @@ export async function fabricRoutes(ctx: FeatureCtx): Promise<boolean> {
   const h = registry.get(ctx.state);
   if (!h) throw new E(503, "fabric_unavailable", "The Worker Fabric isn't enabled on this host.");
   const s = ctx.session();
-  if (s.apiToken) throw new E(403, "ticket_only", "The Worker Fabric is managed from the console by a signed-in person, not with an API token.");
-  if (!(await ctx.asUser((pve) => ctx.isNodeAdmin(pve)))) throw new E(403, "forbidden", "Only Proxmox administrators (Sys.Modify on /) can manage workers.");
   const hub = h.hub;
   const by = s.username;
+  const manage = method === "POST" ? path.match(/^\/api\/fabric\/workers\/(wrk_[0-9a-f]{12})\/manage$/)?.[1] : undefined;
+  try {
+    if (s.apiToken) throw new E(403, "ticket_only", "The Worker Fabric is managed from the console by a signed-in person, not with an API token.");
+    if (!(await ctx.asUser((pve) => ctx.isNodeAdmin(pve)))) throw new E(403, "forbidden", "Only Proxmox administrators (Sys.Modify on /) can manage workers.");
+    if (manage) ctx.sameSite();
+  } catch (e) {
+    if (manage) hub.refusedOutsider(by, manage, `${s.apiToken ? "API token: " : ""}${e instanceof E ? e.message : "refused"}`);
+    throw e;
+  }
   const change = () => ctx.sameSite();
+  if (manage) {
+    const b = await ctx.readJson();
+    return ctx.json(200, await hub.manage(by, manage, b.action, b.arg, releaseTag(ctx))), true;
+  }
 
   if (path === "/api/fabric" && method === "GET") {
     return ctx.json(200, { enabled: true, hostKey: { fingerprint: hub.hostKey().fingerprint }, listen: h.listen, transports: h.transports(), workers: hub.workers(), pending: hub.pendingList(), pairings: hub.pairings(), environments: await h.envs.list() }), true;
@@ -109,7 +128,7 @@ export async function fabricRoutes(ctx: FeatureCtx): Promise<boolean> {
     const rec = hub.worker(id);
     if (!rec) throw new E(404, "not_found", "No such worker.");
     const action = one[2];
-    if (!action && method === "GET") return ctx.json(200, { worker: hub.workers().find((w) => w.id === id), leases: await Promise.all(hub.leases(id).map(async (l) => ({ ...l, agentName: (await h.envs.agentName(l.agentId)) ?? undefined }))), audit: hub.auditList({ workerId: id, limit: 100 }).events }), true;
+    if (!action && method === "GET") return ctx.json(200, { worker: hub.workers().find((w) => w.id === id), leases: await Promise.all(hub.leases(id).map(async (l) => ({ ...l, agentName: (await h.envs.agentName(l.agentId)) ?? undefined }))), audit: hub.auditList({ workerId: id, limit: 100 }).events, management: hub.management(id, releaseTag(ctx)) }), true;
     if (!action && method === "PATCH") {
       change();
       return ctx.json(200, { worker: hub.updateWorker(by, id, await ctx.readJson()) }), true;
