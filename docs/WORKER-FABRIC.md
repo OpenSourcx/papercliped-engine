@@ -104,7 +104,7 @@ Worker to host messages: `caps` (full capability report, on connect and on chang
 load, free memory, running jobs, inference queue depth), `health` (current readings, once on connect and then every 15 s,
 apart from `hb` so a slow reading never delays a heartbeat), `ev` streams for output. Host to worker ops: `ws.ensure`,
 `ws.remove`, `exec` (streamed `out`/`exit`), `cancel`, `caps.refresh`, `infer.status`, `drain`, `revoked`,
-`upgrade.check`. A worker holds no listening port for the host; it keeps the outbound connection and reconnects with
+`upgrade.check`, `manage` (below). A worker holds no listening port for the host; it keeps the outbound connection and reconnects with
 jittered exponential backoff (1 s to 60 s). Already-paired workers never contact papercliped.co or Connect.
 
 `health` is display only: scheduling, leases, draining and memory limits never read it. The worker takes the readings as its
@@ -112,6 +112,37 @@ own unprivileged user and puts no address, host name, user name or path in them.
 them, which includes the registry for a model pulled from a private one. A value it can't read is `null`, never zero.
 The host copies only the known fields, turns wrong or impossible values into `null`, caps text and lists, stamps the reading
 with its own clock and keeps the latest one in memory only. The Control API (section 5) does not expose it.
+
+**Management requests.** `manage` carries `{text, sig}`. `text` is five fixed lines, each ending in a newline, and `sig` is the
+host fabric key's Ed25519 signature over exactly those bytes (`packages/worker-fabric/src/manage.ts`):
+
+```
+epw1-manage
+<worker id>
+<time in ms, 13 digits>
+<action>
+<argument, or ->
+```
+
+| Action | Argument | Runs as |
+| --- | --- | --- |
+| `restart-worker` | none | the worker's user: the daemon answers, exits, and systemd starts it again |
+| `model-pull`, `model-remove` | model name | the worker's user, through Ollama's HTTP API |
+| `restart-ollama` | none | root, through the helper |
+| `logs` | `worker` or `ollama` | root, through the helper |
+| `update` | release tag, `v` plus a version | root, through the helper |
+
+The daemon refuses another worker's id, a request older than 2 minutes or more than 30 seconds ahead, a bad signature, an unknown
+action or argument, and a repeat. The host's request times only go up; the newest accepted one is saved before anything happens,
+and nothing that isn't newer is accepted, also after a restart. An unreadable record refuses everything. For its three actions the
+root helper (`deploy/worker/epw-admin`) gets the same bytes on standard input and repeats every check with its own copies of the
+host key, worker id and newest time, which only root can write. Agent commands run as the worker's user, so being allowed to start
+the helper gives them nothing.
+
+`restart-worker`, `restart-ollama`, `update` and `model-remove` need a draining worker with no active or releasing lease and no
+running or queued generation. The host checks that, and the daemon checks its own work again just before acting. Undraining is
+refused until the action has its result, and for `restart-worker`, `update` and an unknown result until the worker reconnects or 5
+minutes pass.
 
 Pairing codes: `epw1.<base64url JSON>` carrying the host's fabric URL candidates, the host key fingerprint, a pairing
 id and a 160-bit secret. Single use, 15 minute lifetime, only the SHA-256 of the secret is stored. A pairing issued
@@ -132,7 +163,7 @@ GET    /api/fabric          (503 {code:"fabric_unavailable"} when the Fabric is 
   -> { enabled, hostKey:{fingerprint}, listen:{url, port}, transports:[Transport], workers:[Worker], pending:[Pending],
        pairings:[Pairing], environments:[EnvView] }
 GET    /api/fabric/workers                       -> { workers: Worker[] }
-GET    /api/fabric/workers/:id                   -> { worker: Worker, leases: Lease[], audit: Audit[] }
+GET    /api/fabric/workers/:id                   -> { worker: Worker, leases: Lease[], audit: Audit[], management: Management }
 PATCH  /api/fabric/workers/:id   { name?, companies?: string[]|null, shellSlots?, inferenceSlots?, drain?: boolean, disabled?: boolean }
 POST   /api/fabric/workers/:id/revoke            -> { ok:true }   (durable; closes the session; destroys leases)
 DELETE /api/fabric/workers/:id                   -> { ok:true }   (only a revoked or never-seen record; the deny list is kept)
@@ -149,6 +180,10 @@ DELETE /api/fabric/environments/:id                -> { ok:true }   (removes the
 POST   /api/fabric/environments  { companyId, name?, workerId?, requirements?: Requirements, assignAgents?: string[] }
   -> 201 { environment: EnvView }        (creates the Paperclip environment {driver:"sandbox", provider:"remote-worker"}
                                           with a per-organization control token as a Paperclip secret)
+POST   /api/fabric/workers/:id/manage    { action, arg? }  -> { } | { text } (logs) | { started:true } (model-pull; its result arrives in the audit list)
+          // update, restart-worker and restart-ollama take no arg; the host fills in the update tag from its own version.
+          // errors: 400 unknown_action, bad_argument; 409 no_release, revoked, offline, management_unavailable, under_way, not_idle,
+          // model_refused; 502 worker_error (the worker refused or failed); 504 result_unknown (timeout or lost connection)
 GET    /api/fabric/audit?after=<n>&limit=<n>     -> { events: Audit[], latest: n }
 GET    /api/fabric/stream                         -> text/event-stream; events: worker, lease, pending, audit
 ```
@@ -173,7 +208,11 @@ Health   = { cpu:{pct, tempC}, memory:{totalMb, usedMb}, disk:{totalGb, freeGb} 
 Capabilities = { os:{name,version}, arch, hostname, cpu:{model,cores}, memMb, gpu:{present, name?, kind?: "jetson"|"nvidia"|"other"},
                  storage:{path,totalGb,freeGb}[], tools:{git?,gh?,node?,pnpm?,npm?,python?,uv?,docker?,make?,gcc?: string},
                  inference:{ runtime:"ollama", url, models:{name,sizeMb?}[], maxContext?: number }|null,
-                 networks:[{provider:"tailscale"|"lan"|"other", address}], workspaceRoot }
+                 networks:[{provider:"tailscale"|"lan"|"other", address}], workspaceRoot,
+                 management?: "available"|"no_helper"|"user_install"|"unsupported" /* older workers send none */ }
+Management = { hostKey: string /* fingerprint for install-manage.sh */, release: string|null /* the tag an update installs */,
+               occupied: string|null /* why nothing but logs can start */, notIdle: string|null /* why nothing that interrupts work can */,
+               pullable: {id, label, sizeGb}[], records: Audit[] /* this worker's newest 20, oldest first */ }
 Lease    = { id, workerId, companyId, agentId, runId, environmentId, workspace: string, state: "active"|"released"|"stopped"|"destroyed",
              createdAt, releasedAt?: number, agentName?: string }
 Pending  = { id, name, verification: "ABCD-EFGH", fingerprint, requestedAt, expiresAt, capabilities: Capabilities|null, remote: string }
@@ -183,11 +222,16 @@ EnvView  = { id, companyId, name, workerId: string|null, requirements, agents: s
 Audit    = { n, at, actor, action, workerId?, detail? }
 ```
 
+Every management request leaves one `manage.<action>` record with who, the argument and the result. It is written as "result
+unknown" when the request is sent and changed when the answer arrives. People and API tokens refused at the route are recorded as
+`management.refused`. The newest 200 management records are kept whatever else the audit list drops. Log text is redacted, limited
+to 64 KiB, returned once and never stored.
+
 ## 5. Control API (provider to hub; loopback listener `EPC_FABRIC_CONTROL`, default `127.0.0.1:3130`)
 
 Bearer token per organization (`Authorization: Bearer fct_...`); the hub resolves the token to a company and refuses
-any request whose `companyId` differs. The API deliberately has **no** route to add, remove, revoke, power off or
-rename a node.
+any request whose `companyId` differs. The API deliberately has **no** route to add, remove, revoke, power off,
+rename or manage a node.
 
 ```
 POST /control/v1/probe      { requirements?, workerId? }                           -> { ok, candidates:[{workerId,name,online,reasons[]}], summary }
@@ -245,8 +289,9 @@ or newer (installer checks and prints how to get it). It runs as the unprivilege
 under systemd (`Restart=always`, starts at boot), keeps `/var/lib/epaperclip-worker` (identity, config) and
 `/workspaces` (default workspace root). Commands: `run`, `adopt <code>`, `status`, `diagnose`, `version`, `caps`.
 `deploy/worker/install.sh` is a deterministic script that verifies a SHA-256 checked tarball, checks prerequisites,
-creates the user, directories and unit, supports `upgrade` and `uninstall`, and prints the adoption instructions. There
-is deliberately no `curl | sh` endpoint.
+creates the user, directories and unit, supports `upgrade` and `uninstall`, and prints the adoption instructions. It records the
+installed version in `/opt/epaperclip-worker/VERSION`. The root helper is a separate step, `install-manage.sh`; `install.sh` only
+removes it, on `--uninstall`. There is deliberately no `curl | sh` endpoint.
 
 ## 9. Orion
 

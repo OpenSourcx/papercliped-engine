@@ -63,10 +63,36 @@ a shell on the host, or findings in Proxmox, the engine or Node.js themselves (r
 4. Host service (unprivileged) to the update helper (root): one request file in a folder the service owns.
 5. Host service to the outside: model providers, the release feed, vendor checksum files, the signed catalog.
 6. Release to host: tarball, `.deb`, npm package, Node.js, the engine's npm packages.
+7. Host service to a worker's root, only where an administrator installed the management helper on that worker: one signed request
+   on standard input. See [Managing a worker's machine](#managing-a-workers-machine).
 
 ## Agent containers and the engine's MCP servers
 
 The engine listens on host loopback in authenticated mode, so an agent container cannot reach it. Paperclip hands each agent two MCP server addresses on that loopback port. The provider gives a container that port through an SSH reverse forward it opens itself (the container's sshd allows `AllowTcpForwarding remote` and `PermitListen 127.0.0.1:3100`, nothing else), ending at a relay on host loopback that forwards exactly `GET`/`POST /mcp/runtime-tools` and `POST /api/mcp/project-tools`. The agent's own run-scoped bearer token goes through unchanged and the engine still authenticates it; the relay adds no credential, drops cookies and unlisted headers, and rejects every other path or method (`plugins/proxmox-sandbox/src/mcp-relay.ts`, tests in `test/mcp-relay.test.ts`). What it does not do: it is not a general proxy, and other engine routes are as unreachable from a container as before.
+
+## Managing a worker's machine
+
+Status: `proposed` in [ADR 0013](decisions/0013-signed-worker-management.md). It is off until an administrator runs
+`install-manage.sh` as root on a worker, and tests with stand-ins for sudo and systemd are the only evidence so far.
+
+**The boundary.** A worker's agents run as the same user as its daemon, so nothing that user can do or write is trusted by root.
+That user may start one root-owned script through sudo, with no arguments. The script acts only on a request signed by the host key
+that an administrator pinned as root, naming this worker, at most 2 minutes old and newer than every request before it. It runs
+fixed commands for three actions: restart Ollama, print the last 200 lines of one of two logs, install a worker release. For the
+release it downloads the files itself from this project's GitHub releases and checks them against its own copy of the release key.
+
+**What a compromised host service could now do** on a worker with the helper:
+
+- restart Ollama and the worker, ignoring the drain rule, which the host enforces (the daemon still refuses while it runs a command or a generation);
+- read those two services' last log lines without redaction, because redaction happens on the host;
+- fill the disk with models or delete them;
+- move the worker to any newer worker version that this project signed, but not to an older one or to other software.
+
+It could not get a root shell, run its own program as root, or read other files through the helper. It could already run any command
+there as the worker's user, by handing it a job.
+
+**To take it back:** `sudo ./install-manage.sh --remove` on the worker. Revoking the worker in the console stops requests over the
+channel but leaves the helper installed.
 
 ## What is enforced, and where
 
@@ -109,6 +135,7 @@ The engine listens on host loopback in authenticated mode, so an agent container
 | Connected apps (OAuth 2.1 and `/mcp`): public clients only with PKCE S256; redirect addresses https or loopback, matched exactly, never redirected to when wrong (app-specific schemes such as `cursor://` only when a Proxmox administrator listed the exact address or a prefix, with a typed confirmation, and never `javascript`, `data`, `file`, `blob`, `about`, `vbscript`, `ws`, `wss` or non-loopback `http`); codes 60 s and single use (reuse ends the connection); refresh tokens rotate and reuse ends the connection; only salted hashes of tokens kept; each connection acts through a Proxmox API token of the approving person (sealed), so Proxmox decides; Read only connections get a Proxmox client that cannot send anything but GET; host changes are plans unless the person opted in, and even then only non-destructive ones (start, snapshot) run at once: destructive steps are always plans the person approves with their own typed phrase (a phrase the app sends is ignored) and `protected` machines are refused; organization limits checked on every id; rate limits on registration, token, consent, MCP and tool calls; consent only from a signed-in browser session; metadata endpoints get open CORS, nothing else changes, CSP intact | `features/connect*.ts`, `app.ts` | `connect.test.ts` |
 | Connections: addresses checked (http only on your own network, no metadata addresses, no credentials), keys sealed and redacted from provider errors, administrators only; agents' sign-in answers rebuilt from an allow-list and the login runs in the agent container via the engine, never on the host; adapters enabled only if built in or installed from the signed catalog after the registry's integrity hash matched | `features/connect-catalog.ts`, `connect-connections.ts`, `connect-login.ts`, `connect-adapters.ts` | `connect-connections.test.ts`, `connect-login.test.ts`, `connect-adapters.test.ts` |
 | Updates: the service writes a request file (fixed shape); a root helper re-validates it, treats the shared folder as hostile (real-directory check, O_NOFOLLOW read, private log, rename-into-place), refuses older releases, checks the release's SHA-256, runs the installer's staged install with automatic rollback | `features/pin-update.ts`, `deploy/epaperclip-update.*`, `deploy/install.sh` | `deploy/test/run.sh update_helper` |
+| Managing a worker's machine: signed-in Proxmox administrators only, no API tokens, no Control API or Pin route; six fixed actions; each request signed, for one worker, valid 2 minutes, single use; the root helper checks all of it again itself; every request and refusal recorded; logs redacted | `fabric/hub.ts`, `fabric/redact.ts`, `features/fabric.ts`, `packages/worker-fabric/src/manage.ts`, `packages/worker-daemon/src/manage.ts`, `deploy/worker/epw-admin`, `deploy/worker/install-manage.sh` | `fabric-manage.test.ts`, `packages/worker-daemon/test/manage.test.ts`, `deploy/worker/test/run.sh` |
 | systemd sandboxes: host service and engine run unprivileged with `NoNewPrivileges`, `ProtectSystem=strict`, no home, private `/tmp` and devices, kernel protections, restricted address families, `UMask=0077`, hidden `/proc`, memory caps; the engine has no capabilities at all | `deploy/*.service` | `deploy/test/run.sh` (unit contents) |
 | Installer: pinned, checksum-verified Node.js; engine and provider from their lockfiles with integrity hashes and `--ignore-scripts`; secrets written once with 0600; stage, test-start, swap, roll back | `deploy/install.sh` | `deploy/test/run.sh` |
 
@@ -235,6 +262,7 @@ new key, and have every host reinstall with `get.sh` from a copy of the reposito
 | A-13 | The Proxmox token behind a connection can only be deleted with its owner's ticket. When an app is revoked by its own refusal path (reuse detected, expiry) the token is ejected from ePaperclip at once but its Proxmox copy is queued and deleted the next time that person (or an administrator) opens Connected apps. The token's secret is already gone from the vault, so it can't be used. | Proxmox does not let API tokens delete tokens. |
 | A-14 | An app allowed to "act without asking" can start machines and take snapshots at once (no typed phrase), so a prompt-injected app that was granted this can start machines and add snapshots. Destructive steps (shutdown, stop, reboot, delete, rollback) can no longer be run by an app: they are always a plan the signed-in person approves with their own typed phrase (closed 2026-10: an app can no longer supply the phrase). | The setting is off by default, per app, shown on the consent page; `protected` machines are refused; Proxmox permissions still apply. |
 | A-15 | A custom-scheme redirect address (`cursor://...`) an administrator allowed can be claimed by any program on a computer, which would then receive the sign-in code of a person who approves there (PKCE means it still needs the verifier the real app holds). | Refused by default; listed per exact address or prefix with a typed confirmation, audited, removable at once; the consent page shows the full address and warns; the denied schemes can never be listed. |
+| A-16 | Log redaction works by pattern. A secret in a form it doesn't know, printed by Ollama or the worker, reaches the administrator who reads the log. | Administrators only, nothing is stored, and the tab says to read a log before sharing it. |
 | A-11 | GitHub Actions in `.github/workflows/release.yml` are pinned by major tag, not commit. | Common practice; pinning by SHA is a hardening step for the owner. |
 | A-12 | OpenID Connect sign-in relies on the identity provider and on Proxmox's check of `state` and `code`; the host adds a one-use, browser-bound nonce cookie (so a login link can't be planted in someone else's browser) and the sign-in limiter. | The provider's own security is outside ePaperclip. |
 | A-13 | WebAuthn keys are tied to the address Proxmox is configured with; an administrator who changes it can invalidate existing keys. The Sign-in policy screen says so and one factor of another kind is recommended. | Inherent to WebAuthn and to Proxmox keeping one address. |
