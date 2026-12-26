@@ -42,6 +42,11 @@ Environment requirements (arch, tools, gpu, localModel, minFreeMemMb, memoryMb) 
 
 Each job reserves a shell slot and memory before it starts: `memoryMb`, or at least 512 MiB. Both are freed only when the worker confirms that the job's commands have ended. `localModel` must be a model that passed the coding check on that worker: `epaperclip-worker install-aider`, then `epaperclip-worker qualify --model qwen2.5-coder:3b`, then refresh the worker's capabilities in the console. Details and limits: [Worker readiness](WORKER-READINESS.md).
 
+## Health
+A worker's page in the console has a Health tab. Every 15 seconds the worker reads its CPU, memory, workspace disk, temperatures, first GPU, the `ollama` and `tailscaled` system services, and what Ollama has loaded. It reads them as its own user, with no extra rights, and never loads a model to do so. "Unavailable" means the worker could not read that value: for example a GPU that is not NVIDIA, a temperature on a Mac, or a service that is not a systemd system service. Health is for you to look at; it never decides where work runs.
+
+**Stale** means the worker is connected but no new reading arrived for 45 seconds. It still takes jobs. If it stays stale, look at the worker's log (see Troubleshooting) and restart the worker service; a workspace disk that no longer answers is one possible cause. **Offline** means the connection itself is gone. An older worker shows no readings and stays Online: upgrade it to see its health.
+
 ## Security
 Per-worker Ed25519 identity (`identity.json`, 0600); host key pinned at pairing; revocation is durable and a revoked key can never reconnect; the worker never holds Papercliped, user OAuth or Proxmox credentials; the shell is not sandboxed (it is the service user on your own machine), workspaces separate files, not privileges. Run untrusted agents on a separate worker or user.
 
