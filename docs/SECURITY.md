@@ -83,7 +83,10 @@ release it downloads the files itself from this project's GitHub releases and ch
 one update at a time, so that nothing can swap the files after the check.
 
 Log text is the worker's to choose. The host cuts it to 256 KiB before it looks for secrets, so a hostile worker can't keep the host
-busy. The text passes through the daemon before it is redacted, so an agent on that worker can read a log an administrator asks for.
+busy.
+
+A log read through the root helper passes through the worker's own service before the host redacts it. Agents on that worker run as
+the same user as that service, so one of them could read it.
 
 **What a compromised host service could now do** on a worker with the helper:
 
