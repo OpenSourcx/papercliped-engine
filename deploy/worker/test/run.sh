@@ -21,6 +21,23 @@ bash "$REPO/scripts/package-worker.sh" "$WORK/release" >"$WORK/pkg.out" 2>&1 || 
 TAR="$(ls "$WORK"/release/epaperclip-worker-*.tar.gz)"; SUM="$(cut -d' ' -f1 "$WORK/release/SHA256SUMS")"
 
 mkdir -p "$WORK/pkg" && tar -xzf "$TAR" -C "$WORK/pkg" && PKG="$(dirname "$(find "$WORK/pkg" -name install.sh | head -1)")"
+# Bash reads this before every script. It stops the two installers, before their first line, if any system path they would use
+# (each \${EPW_NAME:-/default} in the script) isn't inside this test's folder. With --user most of them come from HOME instead.
+cat >"$WORK/guard" <<'SH'
+if [[ "${0##*/}" =~ ^install(-manage)?\.sh$ ]]; then
+  _text="$(<"$0")"
+  while [[ "$_text" =~ \$\{(EPW_[A-Z_]+):-/ ]]; do
+    _name="${BASH_REMATCH[1]}" _text="${_text#*"${BASH_REMATCH[0]}"}"
+    [[ "${!_name:-}" != "$EPW_TEST_ROOT"/* ]] || continue
+    [[ " $* " != *" --user "* || "$HOME" != "$EPW_TEST_ROOT"/* || "$_name" =~ ^EPW_(ADMIN|SUDOERS)_DIR$ ]] || continue
+    echo "${0##*/} $*: $_name is not in the test's folder" | tee -a "$EPW_TEST_ROOT/real-paths" >&2
+    exit 97
+  done
+  unset _text _name
+fi
+SH
+export EPW_TEST_ROOT="$WORK" BASH_ENV="$WORK/guard"
+
 new_host() {
   H="$WORK/$1"; mkdir -p "$H/bin" "$H/log"
   for c in useradd userdel chown; do printf '#!/bin/sh\necho "%s $*" >> "%s/log/calls"\nexit 0\n' "$c" "$H" > "$H/bin/$c"; chmod +x "$H/bin/$c"; done
@@ -28,6 +45,7 @@ new_host() {
   printf '#!/bin/sh\nexit 2\n' > "$H/bin/getent"; chmod +x "$H/bin/getent"
   export PATH="$H/bin:$(echo "$PATH" | sed "s|$WORK/[^:]*/bin:||g")"
   export EPW_TEST=1 EPW_PREFIX="$H/opt" EPW_UNIT_DIR="$H/units" EPW_DATA="$H/data" EPW_WORKSPACES="$H/ws" EPW_BIN_DIR="$H/usrbin" EPW_USER=epwtest
+  export EPW_ADMIN_DIR="$H/admin" EPW_SUDOERS_DIR="$H/sudoers"
   unset EPW_NODE
 }
 inst() { bash "$PKG/install.sh" "$@" >"$H/out" 2>&1; }
@@ -214,7 +232,6 @@ adopted() { # writes config.json as the daemon does
 }
 managed_host() { # a worker with a workspace folder of its own; root's checks are answered by stand-ins
   new_host "$1"
-  export EPW_ADMIN_DIR="$H/admin" EPW_SUDOERS_DIR="$H/sudoers"
   mkdir -p "$H/sudoers" "$H/rel"; : >"$H/notroot"; : >"$H/log/system"
   # Owner and mode of a path: root's, unless the test listed the path.
   printf '#!/bin/sh\nfor p; do :; done\ngrep -qxF -- "$p" "%s/notroot" && echo "1000 755" || echo "0 755"\n' "$H" >"$H/bin/stat"
@@ -248,7 +265,8 @@ SH
 #!/bin/sh
 echo "systemd-run \$*" >>"$H/log/system"
 while [ "\$1" != /bin/bash ]; do shift; done
-env EPW_TEST=1 EPW_PREFIX="$H/opt" EPW_UNIT_DIR="$H/units" PATH="$H/bin:\$PATH" "\$@" >"$H/log/update" 2>&1
+env EPW_TEST=1 EPW_PREFIX="$H/opt" EPW_UNIT_DIR="$H/units" EPW_DATA="$H/data" EPW_WORKSPACES="$H/ws" EPW_BIN_DIR="$H/usrbin" EPW_ADMIN_DIR="$H/admin" EPW_SUDOERS_DIR="$H/sudoers" \\
+  EPW_TEST_ROOT="$WORK" BASH_ENV="$WORK/guard" PATH="$H/bin:\$PATH" "\$@" >"$H/log/update" 2>&1
 exit 0
 SH
   chmod +x "$H"/bin/*
@@ -367,9 +385,15 @@ for i in $(seq 100); do [ -s "$H/e2" ] && break; /bin/sleep 0.1; done
 check "a second update while the first is still downloading is refused" grep -q "already running" "$H/e2"
 check "  and downloads nothing" test "$(grep -c '^curl' "$H/log/system")" = 1
 ask logs worker >"$H/req"; "$H/helper" <"$H/req" >"$H/out" 2>"$H/err"; check "  while logs can still be read" grep -qx hi "$H/out"
-nocheck "  and the helper isn't replaced under it" grant --worker-id "$WID" --host-key "$FP"
+busy() { grant "$@"; [ $? -ne 0 ] && grep -q "a worker update is running" "$H/out" && [ -x "$H/admin/epw-admin" ] && [ -d "$H/admin/update" ] && [ -s "$H/sudoers/epaperclip-worker" ]; }
+check "  and the helper isn't replaced under it" busy --worker-id "$WID" --host-key "$FP"
+check "  or removed" busy --remove
 rm "$H/slow"; wait $first $second
 check "  and the first one installs, once" bash -c "grep -q '// build 8.1.0' '$H/opt/epaperclip-worker.mjs' && [ \$(grep -c systemd-run '$H/log/system') = 1 ]"
+touch "$H/updating"
+check "while an update is installing, the helper isn't replaced" busy --worker-id "$WID" --host-key "$FP"
+check "  or removed" busy --remove
+rm "$H/updating"
 . "$REPO/deploy/verify-release.sh"
 release 8.1.0; R="$H/rel"
 check "the verifier takes a worker release only when asked to" epc_verify_release "$R/epaperclip-worker-8.1.0.tar.gz" "$R/epaperclip-worker.manifest.json" "$R/epaperclip-worker.manifest.sig" "$KD/k.pub" "" "" worker
@@ -384,10 +408,12 @@ grant --remove && ok "--remove succeeds" || bad "--remove succeeds"
 check "the helper and the rule are gone" bash -c "[ ! -e '$H/admin' ] && [ -z \"\$(ls '$H/sudoers')\" ]"
 check "the worker is still installed" test -f "$H/opt/epaperclip-worker.mjs"
 ask logs worker >"$H/req"; check "it installs again after a removal" grant --worker-id "$WID" --host-key "$FP"; helper <"$H/req"; check "a request from before the first install counts as used" says "already used"
+printf '#!/bin/sh\ncase "$*" in *"%s"*) echo "rm: cannot remove the rule: Permission denied" >&2; exit 1 ;; esac\nexec /bin/rm "$@"\n' "$H/sudoers" >"$H/bin/rm"; chmod +x "$H/bin/rm"
+check "an uninstall that can't remove the sudo rule fails and says so" bash -c "! bash '$MP/install.sh' --uninstall >'$H/out' 2>&1 && grep -q 'cannot remove the rule' '$H/out' && ! grep -q 'removed the service' '$H/out'"
+/bin/rm "$H/bin/rm"
 bash "$MP/install.sh" --uninstall >"$H/out" 2>&1; check "install.sh --uninstall removes both too" bash -c "[ ! -e '$H/admin' ] && [ -z \"\$(ls '$H/sudoers')\" ] && [ ! -e '$H/opt' ]"
 for f in epw-admin install-manage.sh verify-release.sh release-signing.pub; do check "the release contains $f" test -s "$PKG/$f"; done
 check "the packed public key is the project's" cmp "$PKG/release-signing.pub" "$REPO/deploy/release-signing.pub"
-unset EPW_ADMIN_DIR EPW_SUDOERS_DIR
 
 echo "scenario: install-aider links the pinned Aider where the worker looks first"
 new_host aider
@@ -409,6 +435,15 @@ bash "$PKG/install-aider.sh" >"$H/out" 2>&1 && ok "install-aider succeeds" || ba
 check "the account's own Aider is left alone" grep -q "0.10.0" "$HOME/.local/bin/aider"
 PATH="$H/nodebin:$PATH" EPW_DIR="$H/data" node "$PKG/epaperclip-worker.mjs" caps >"$H/out" 2>&1
 check "the packaged worker reports the pinned version, not the global one" grep -q '"aider": "0.86.2"' "$H/out"
+
+echo "scenario: no real system path was used"
+check "no installer was started with a real system path" test ! -e "$WORK/real-paths"; cat "$WORK/real-paths" 2>/dev/null
+# --help changes nothing, so these are safe even if the guard didn't work.
+for s in install.sh install-manage.sh; do
+  check "  $s runs with every path in the test's folder" bash "$PKG/$s" --help
+  for v in EPW_PREFIX EPW_ADMIN_DIR EPW_SUDOERS_DIR; do check "  $s is stopped without $v" bash -c "env -u $v bash '$PKG/$s' --help >'$H/out' 2>&1; [ \$? = 97 ] && ! grep -q sudo '$H/out'"; done
+done
+check "  and so is a --user one without the helper's paths" bash -c "env -u EPW_ADMIN_DIR bash '$PKG/install.sh' --user --help >/dev/null 2>&1; [ \$? = 97 ]"
 
 echo; echo "worker installer: $pass passed, $fail failed"
 [ "$fail" = 0 ]
