@@ -5,6 +5,7 @@ import type { Capabilities, Heartbeat } from "@papercliped-engine/worker-fabric"
 import { workerLimits, codingProfile, contextLimit } from "@papercliped-engine/worker-fabric";
 import { memorySnapshot } from "./memory.ts";
 import { workerPath } from "./environment.ts";
+import { management } from "./manage.ts";
 import { readQualifications } from "./qualification.ts";
 
 /** What this machine is and can do. Everything is detected, nothing is assumed; a missing tool is simply absent. */
@@ -142,7 +143,7 @@ export async function detectCapabilities(o: { workspaceRoot: string; ollamaUrl: 
     os, arch: arch() === "x64" ? "amd64" : arch() === "arm64" ? "arm64" : arch(), hostname: hostname(), cpu: { model: c[0]?.model ?? "unknown", cores: c.length }, memMb: memory.totalMb,
     memory, execution: { user, uid, ...limits },
     gpu, storage, tools, inference: inf ? { runtime: "ollama", url: inf.url, models: inf.models, ...(maxContext ? { maxContext } : {}), qualifications } : null, networks: networks(ts), workspaceRoot: o.workspaceRoot,
-    ...(o.setupMode ? { setupMode: o.setupMode } : {}),
+    ...(o.setupMode ? { setupMode: o.setupMode } : {}), management: management(),
   };
 }
 

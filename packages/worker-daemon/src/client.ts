@@ -12,6 +12,7 @@ import { HealthCollector } from "./health.ts";
 import { hasCommand, ollamaInstall } from "./platform.ts";
 import { WorkerFiles, type WorkerConfig } from "./config.ts";
 import { Gate } from "./gate.ts";
+import { Manager, runHelper } from "./manage.ts";
 import { Runner } from "./runner.ts";
 import { WorkspaceError, ensureWorkspace, removeWorkspace } from "./workspace.ts";
 
@@ -29,6 +30,10 @@ export interface ClientOptions {
   WebSocketImpl?: typeof WebSocket;
   backoff?: { minMs: number; maxMs: number };
   version?: string;
+  now?: () => number;
+  /** Runs the root helper, and ends this process so that systemd starts it again. */
+  helper?: typeof runHelper;
+  exit?: () => void;
 }
 
 type Json = Record<string, unknown>;
@@ -45,6 +50,7 @@ export class WorkerClient {
   private stopped = false;
   private ws: WebSocket | null = null;
   private runner: Runner;
+  private readonly manager: Manager;
   private gate: Gate | null = null;
   private gateServer: Server | null = null;
   private gateConfig = "";
@@ -64,6 +70,11 @@ export class WorkerClient {
       { out: (id, stream, data) => this.send?.({ ev: "out", id, stream, data }), exit: (id, r) => this.send?.({ ev: "exit", id, ...r }) },
       () => this.inferenceEnv(),
     );
+    this.manager = new Manager({
+      files: o.files, now: o.now ?? Date.now, helper: o.helper ?? runHelper, exit: o.exit ?? (() => { this.stop(); process.exit(0); }), caps: () => this.caps,
+      busy: () => { const g = this.gate?.stats(); return { commands: this.runner.count(), inference: (g?.running ?? 0) + (g?.queued ?? 0) }; },
+      modelsChanged: () => this.announce(o.files.config()).catch((e) => this.log(`capability report failed: ${(e as Error).message}`)),
+    });
   }
 
   private set(s: Status) {
@@ -330,6 +341,8 @@ export class WorkerClient {
             return reply(true, { ok: false, code: "helper_missing", command, detail: e instanceof Error ? e.message : "helper unavailable" });
           }
         }
+        case "manage":
+          return reply(true, await this.manager.run(m.args as never));
         case "revoked": {
           const cc = this.o.files.config();
           cc.revoked = true;

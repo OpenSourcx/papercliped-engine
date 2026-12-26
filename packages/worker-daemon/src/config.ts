@@ -31,7 +31,7 @@ export const defaults = (dir: string): WorkerConfig => ({
   inference: { gatePort: 11435, slots: 1, maxContext: null }, revoked: false, setupMode: null, pairing: null,
 });
 
-function writeAtomic(file: string, text: string, mode: number) {
+export function writeAtomic(file: string, text: string, mode: number) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o750 });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, text, { mode });
