@@ -105,7 +105,7 @@ describe("workers list", () => {
     const orion = (await screen.findByRole("link", { name: "Orion" })).closest("div.relative")!;
     const o = within(orion as HTMLElement);
     expect(o.getByText("Online")).toBeTruthy();
-    expect(o.getByText(/qwen2.5-coder:3b, qwen2.5-coder:1.5b/)).toBeTruthy();
+    expect(o.getByText("Installed models").nextElementSibling!.textContent).toBe("qwen2.5-coder:3b (passed check), qwen2.5-coder:1.5b (not checked)");
     expect(o.getByText("Orin (nvgpu) (jetson)")).toBeTruthy();
     expect(o.getByText("100.93.29.26")).toBeTruthy();
     expect(o.getByText("2 of 3")).toBeTruthy();
@@ -155,6 +155,13 @@ describe("workers list", () => {
   });
 });
 
+it("shows an environment's memory per job, and says so only when there really is no requirement", async () => {
+  handlers["GET /api/fabric"] = () => overview({ workers: [worker()], environments: [{ id: "e1", companyId: "c1", name: "Builds", workerId: null, requirements: { memoryMb: 3000 }, agents: [] }, { id: "e2", companyId: "c1", name: "Any", workerId: null, requirements: {}, agents: [] }] });
+  wrap(<WorkersPage />);
+  expect(await screen.findByText("2.9 GB per job")).toBeTruthy();
+  expect(screen.getAllByText("No special needs")).toHaveLength(1);
+});
+
 describe("worker detail", () => {
   const detail = (w = worker()) => {
     handlers["GET /api/fabric"] = () => overview({ workers: [w] });
@@ -166,6 +173,16 @@ describe("worker detail", () => {
     return wrap(<Routes><Route path="/pve/datacenter/workers/:id" element={<WorkerDetailPage />} /></Routes>, "/pve/datacenter/workers/w1");
   };
 
+  it("shows the worker account as a machine value, and its absence as words", async () => {
+    const w = worker();
+    w.capabilities!.execution = { user: "epaperclip-worker", uid: 1001, shellSlots: 2, reserveMemoryMb: 1600 };
+    const { unmount } = detail(w);
+    expect((await screen.findByText("epaperclip-worker")).className).toContain("font-mono");
+    unmount();
+    delete w.capabilities!.execution;
+    detail(w);
+    expect((await screen.findByText("Worker account")).nextElementSibling).toMatchObject({ textContent: "Not reported", className: expect.not.stringContaining("font-mono") });
+  });
   it("shows capabilities, connection, leases and activity", async () => {
     detail();
     expect(await screen.findByRole("heading", { name: "Orion" })).toBeTruthy();
@@ -330,6 +347,45 @@ describe("run agents on a worker", () => {
     await waitFor(() => expect(sent("POST", "/api/fabric/environments")).toHaveLength(1));
     expect(sent("POST", "/api/fabric/environments")[0].body).toEqual({ companyId: "c1", workerId: "w1", requirements: { gpu: true, localModel: "qwen2.5-coder:3b", tools: ["git"] }, assignAgents: ["a1"] });
     expect(await screen.findByText("Environment ready")).toBeTruthy();
+  });
+
+  it("offers only models that passed the coding check on an adopted worker", async () => {
+    const inference = { ...caps().inference!, models: [{ name: "passed:1b" }, { name: "failed:1b" }, { name: "unchecked:1b" }], qualifications: [{ model: "passed:1b", passed: true, testedAt: 1 }, { model: "failed:1b", passed: false, testedAt: 1 }] };
+    handlers["GET /api/fabric"] = () => overview({ workers: [worker({ capabilities: caps({ inference }) }), worker({ id: "w2", name: "Old", state: "revoked" })] });
+    wrap(<UseWorkerModal onClose={() => {}} />);
+    await screen.findByRole("option", { name: "passed:1b" });
+    expect(within(screen.getByLabelText("Local model")).getAllByRole("option").map((o) => o.textContent)).toEqual(["None needed", "passed:1b"]);
+  });
+
+  it("does not submit a chosen model that has lost its passing check", async () => {
+    let w = worker();
+    handlers["GET /api/fabric"] = () => overview({ workers: [w] });
+    handlers["POST /api/fabric/environments"] = () => ({ environment: { id: "e1", companyId: "c1", name: "x", workerId: null, requirements: {}, agents: [] } });
+    const qc = client();
+    render(<QueryClientProvider client={qc}><MemoryRouter><UseWorkerModal onClose={() => {}} /></MemoryRouter></QueryClientProvider>);
+    await screen.findByRole("option", { name: "qwen2.5-coder:3b" });
+    fireEvent.change(screen.getByLabelText("Local model"), { target: { value: "qwen2.5-coder:3b" } });
+    w = worker({ capabilities: caps({ inference: { ...caps().inference!, qualifications: [] } }) });
+    await qc.invalidateQueries();
+    await waitFor(() => expect(screen.queryByRole("option", { name: "qwen2.5-coder:3b" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    await waitFor(() => expect(sent("POST", "/api/fabric/environments")).toHaveLength(1));
+    expect(sent("POST", "/api/fabric/environments")[0].body.requirements).toEqual({});
+  });
+
+  it("has no way to type a model when none has passed, and says how to check one", async () => {
+    handlers["GET /api/fabric"] = () => overview({ workers: [worker({ capabilities: caps({ inference: { ...caps().inference!, qualifications: [] } }) })] });
+    wrap(<UseWorkerModal onClose={() => {}} />);
+    await screen.findByRole("option", { name: "Orion" });
+    const field = screen.getByLabelText("Local model");
+    expect(field.tagName).toBe("SELECT");
+    expect(within(field).getAllByRole("option").map((o) => o.textContent)).toEqual(["None needed"]);
+    expect(screen.getByText(/epaperclip-worker qualify --model/)).toBeTruthy();
+    expect(screen.getByText("sudo epaperclip-worker install-aider")).toBeTruthy();
+    expect(screen.getByText("sudo epaperclip-worker qualify --model <model-id>")).toBeTruthy();
+    // It scrolls sideways on a phone, so it has to hint that there is more.
+    expect(screen.getByLabelText("Commands for the coding check").className).toContain("edge-fade-x");
+    expect(screen.getByText(/refresh its capabilities and select Stop draining/)).toBeTruthy();
   });
 
   it("keeps the dialog open and says why when creation fails", async () => {

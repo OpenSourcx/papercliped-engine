@@ -23,4 +23,24 @@ describe("Runner.cancel by owner", () => {
     await new Promise((ok) => setTimeout(ok, 300));
     expect(alive(pid)).toBe(false);
   });
+  it("also stops a tagged process that starts after the first sweep", async () => {
+    const r = new Runner({ out: () => {}, exit: () => {} });
+    const late = new Runner({ out: () => {}, exit: () => {} });
+    r.start({ id: "x3", command: "sleep", args: ["60"], cwd: "/tmp", env: {}, owner: "lease-test-3" });
+    const stopping = r.cancelAndWait("lease-test-3", "*");
+    setTimeout(() => late.start({ id: "x4", command: "sleep", args: ["60"], cwd: "/tmp", env: {}, owner: "lease-test-3" }), 500);
+    await stopping;
+    await new Promise((ok) => setTimeout(ok, 100));
+    expect(late.count()).toBe(0);
+  }, 15_000);
+  it("waits for a command that is slow to close instead of refusing the release", async () => {
+    let out = "";
+    const r = new Runner({ out: (_i, _s, d) => { out += d; }, exit: () => {} });
+    // A helper in its own group, without the owner tag, holds the output open for a while after the command is killed.
+    r.start({ id: "x2", command: "sh", args: ["-c", "env -u EPAPERCLIP_LEASE_OWNER setsid sleep 4 & echo ready; sleep 60"], cwd: "/tmp", env: {}, owner: "lease-test-2" });
+    while (!out.includes("ready")) await new Promise((ok) => setTimeout(ok, 20));
+    await new Promise((ok) => setTimeout(ok, 200));
+    await expect(r.cancelAndWait("lease-test-2", "*")).resolves.toBeGreaterThanOrEqual(1);
+    expect(r.count()).toBe(0);
+  }, 15_000);
 });

@@ -9,7 +9,7 @@ export const caps = (over: Partial<Capabilities> = {}): Capabilities => ({
   gpu: { present: true, name: "Orin (nvgpu)", kind: "jetson" },
   storage: [{ path: "/workspaces", totalGb: 229, freeGb: 150 }],
   tools: { git: "2.34.1", node: "22.11.0", pnpm: "10.28.0" },
-  inference: { runtime: "ollama", url: "http://100.93.29.26:11434", models: [{ name: "qwen2.5-coder:3b" }, { name: "qwen2.5-coder:1.5b" }], maxContext: 4096 },
+  inference: { runtime: "ollama", url: "http://100.93.29.26:11434", models: [{ name: "qwen2.5-coder:3b" }, { name: "qwen2.5-coder:1.5b" }], maxContext: 4096, qualifications: [{ model: "qwen2.5-coder:3b", passed: true, testedAt: 1 }] },
   networks: [{ provider: "tailscale", address: "100.93.29.26" }],
   workspaceRoot: "/workspaces",
   ...over,

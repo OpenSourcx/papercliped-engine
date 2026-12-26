@@ -7,9 +7,9 @@ import { useModals } from "../../modals/useModals.ts";
 import { BarMeter } from "../../ui/meters.tsx";
 import { Button, Card, Chip, EmptyState, Notice, SectionTitle, Status } from "../../ui/primitives.tsx";
 import { PageFrame, PageHeader } from "../../ui/primitives.tsx";
-import { CapabilityFacts, Fact } from "./Hardware.tsx";
+import { CapabilityFacts, Fact, InstalledModels } from "./Hardware.tsx";
 import { FabricGate } from "./Gate.tsx";
-import { ago, countdown, gb, gpuText, hardwareSummary, healthOf, leaseCount, modelNames, providerLabel } from "./util.ts";
+import { ago, countdown, gb, gpuText, hardwareSummary, healthOf, leaseCount, providerLabel } from "./util.ts";
 
 const SUBTITLE = "Computers you own that run agents for your organizations. A worker keeps its own connection to this device, so it keeps working if the internet goes down.";
 
@@ -66,7 +66,6 @@ export function WorkerCard({ w }: { w: Worker }) {
   const { setup } = useEngine();
   const h = healthOf(w);
   const c = w.capabilities;
-  const models = c ? modelNames(c) : [];
   const memPct = c && w.usage.freeMemMb !== null && c.memMb ? 100 - (w.usage.freeMemMb / c.memMb) * 100 : null;
   const cpuPct = c && w.usage.loadAvg !== null && c.cpu.cores ? (w.usage.loadAvg / c.cpu.cores) * 100 : null;
   return (
@@ -82,7 +81,7 @@ export function WorkerCard({ w }: { w: Worker }) {
         <Fact label="System">{c.os.name} <span className="font-mono">{c.arch}</span></Fact>
         <Fact label="Connection">{providerLabel(w.transport.provider)} <span className="font-mono text-ink-3">{w.transport.address}</span></Fact>
         <Fact label="GPU">{gpuText(c)}</Fact>
-        <Fact label="Local models">{models.length ? models.join(", ") : c.inference ? "None pulled" : "No runtime"}</Fact>
+        <Fact label="Installed models">{c.inference?.models.length ? <InstalledModels inference={c.inference} /> : c.inference ? "None pulled" : "No runtime"}</Fact>
         <Fact label="Active leases"><span className="tabular-nums">{leaseCount(w)} of {w.shellSlots}</span><span className="text-ink-3"> shell, </span><span className="tabular-nums">{w.usage.inferenceRunning + w.usage.inferenceQueued}</span><span className="text-ink-3"> inference</span></Fact>
         <Fact label="Last seen">{w.online ? "Connected now" : ago(w.lastSeen)}</Fact>
         <div className="col-span-2">{cpuPct !== null ? <BarMeter label="CPU load" pct={cpuPct} value={`${w.usage.loadAvg!.toFixed(2)} on ${c.cpu.cores} cores`} /> : <Fact label="CPU load">Not reported</Fact>}</div>
@@ -158,6 +157,7 @@ function reqChips(e: EnvView) {
   if (r.gpu) out.push("GPU");
   if (r.arch) out.push(r.arch);
   if (r.localModel) out.push(`model ${r.localModel}`);
+  if (r.memoryMb) out.push(`${gb(r.memoryMb)} per job`);
   if (r.minFreeMemMb) out.push(`${gb(r.minFreeMemMb)} free`);
   for (const t of r.tools ?? []) out.push(t);
   return out.length ? out.map((x) => <Chip key={x}><span className="font-mono">{x}</span></Chip>) : <Chip><Sparkles className="h-3 w-3" aria-hidden />No special needs</Chip>;

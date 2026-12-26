@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { LIMITS, ServerHandshake, fingerprint, generateIdentity, select, sha256hex, verificationString, newPairingSecret, encodePairing, recommendModels, usableMemory, type Candidate, type Capabilities, type Heartbeat, type Identity, type Requirements, type Transport, endpointsFor, type SchedRequest } from "@papercliped-engine/worker-fabric";
 import type { StateStore } from "../state.ts";
 import { HttpError } from "../http.ts";
+import { modelErrors, reservationMb, requirementErrors, validCapabilities, validLoadedModels, workerLimits } from "@papercliped-engine/worker-fabric";
 
 /**
  * The Worker Fabric hub: the durable registry of adopted workers and everything the host decides about them. It owns
@@ -29,10 +30,16 @@ export interface WorkerRec {
   version: string | null;
   capabilities: Capabilities | null;
   transport: { provider: string; address: string } | null;
-  /** Workspace paths whose removal is still owed to this worker (it was offline when a lease was destroyed). */
+  /** Workspace paths of destroyed leases whose files are still to be removed. No new lease may use them until then. */
   cleanup: string[];
 }
 interface PairingRec { id: string; name: string; hash: string; createdAt: number; expiresAt: number; companies: string[] | null; by: string; state?: "used" | "cancelled"; endedAt?: number; workerId?: string }
+/** What a lease reserves. Leases from before reservations were stored are charged by the same rule as new ones. */
+const leaseMemoryMb = (l: LeaseRec) => l.memoryMb ?? reservationMb({ companyId: l.companyId, requirements: l.requirements, needsInference: l.needsInference });
+
+/** A worker's hardware report, or null when an earlier version saved one the host can't rely on. Only that worker is then passed over. */
+const reported = (w: WorkerRec) => (validCapabilities(w.capabilities) ? w.capabilities : null);
+
 export interface LeaseRec {
   id: string;
   workerId: string;
@@ -43,6 +50,10 @@ export interface LeaseRec {
   workspace: string;
   state: "active" | "released" | "stopped" | "destroyed";
   needsInference: boolean;
+  memoryMb?: number;
+  requirements?: Requirements;
+  /** Keep capacity charged until cancellation is acknowledged, including while offline. */
+  releasing?: boolean;
   createdAt: number;
   releasedAt?: number;
 }
@@ -101,6 +112,11 @@ export class FabricHub {
   private readonly pending = new Map<string, PendingConn>();
   private readonly listeners = new Set<(event: string, data: unknown) => void>();
   private readonly hbMs: number;
+  /** Leases whose cancellation is in flight; a second request waits for the same answer. */
+  private readonly stopping = new Map<string, Promise<boolean>>();
+  /** Workspace removals in flight, by worker and path. */
+  private readonly removing = new Map<string, Promise<void>>();
+  private readonly resuming = new Map<string, Promise<LeaseRec>>();
   private readonly transports: () => Transport[];
   private sweepTimer: NodeJS.Timeout | null = null;
   private readonly unauthed = new Map<string, number>();
@@ -175,11 +191,14 @@ export class FabricHub {
   // ---- views
 
   private candidate(w: WorkerRec, leases: LeaseRec[]): Candidate {
-    const mine = leases.filter((l) => l.workerId === w.id && l.state === "active");
+    const mine = leases.filter((l) => l.workerId === w.id && (l.state === "active" || l.releasing));
+    const hb = this.conns.get(w.id)?.hb;
     return {
       id: w.id, name: w.name, state: w.state, online: this.online(w.id), draining: w.draining, disabled: w.disabled, companies: w.companies,
       shellSlots: w.shellSlots, inferenceSlots: w.inferenceSlots, shellLeases: mine.length, inferenceLeases: mine.filter((l) => l.needsInference).length,
-      freeMemMb: this.conns.get(w.id)?.hb?.freeMemMb ?? null, capabilities: w.capabilities,
+      freeMemMb: hb && this.now() - hb.at < this.hbMs * 3 ? hb.freeMemMb : null,
+      loadedModels: hb?.loadedModels,
+      reservedMemoryMb: mine.reduce((sum, l) => sum + (leaseMemoryMb(l)), 0), capabilities: reported(w),
     };
   }
   online(workerId: string): boolean {
@@ -188,12 +207,12 @@ export class FabricHub {
   }
   workerView(w: WorkerRec) {
     const c = this.conns.get(w.id);
-    const leases = Object.values(this.read().leases).filter((l) => l.workerId === w.id && l.state === "active");
+    const leases = Object.values(this.read().leases).filter((l) => l.workerId === w.id && (l.state === "active" || l.releasing));
     return {
       id: w.id, name: w.name, state: w.state, online: this.online(w.id), draining: w.draining, disabled: w.disabled, fingerprint: w.fingerprint, version: w.version,
       lastSeen: c ? this.now() : w.lastSeen, connectedSince: c ? c.connectedAt : null, transport: w.transport, companies: w.companies, shellSlots: w.shellSlots, inferenceSlots: w.inferenceSlots,
-      usage: { shellLeases: leases.length, inferenceRunning: c?.hb?.inferenceRunning ?? 0, inferenceQueued: c?.hb?.inferenceQueued ?? 0, loadAvg: c?.hb?.loadAvg ?? null, freeMemMb: c?.hb?.freeMemMb ?? null },
-      capabilities: w.capabilities,
+      usage: { shellLeases: leases.length, reservedMemoryMb: leases.reduce((n, l) => n + (leaseMemoryMb(l)), 0), inferenceRunning: c?.hb?.inferenceRunning ?? 0, inferenceQueued: c?.hb?.inferenceQueued ?? 0, loadAvg: c?.hb?.loadAvg ?? null, freeMemMb: c?.hb?.freeMemMb ?? null, swapUsedMb: c?.hb?.swapUsedMb ?? null },
+      capabilities: reported(w),
     };
   }
   workers() {
@@ -290,9 +309,8 @@ export class FabricHub {
     return this.mutate((s) => {
       if (s.denied.includes(fp)) throw new Error("denied");
       const id = `wrk_${randomBytes(6).toString("hex")}`;
-      const cores = caps?.cpu.cores ?? 2;
       const rec: WorkerRec = {
-        id, name: name.trim() || caps?.hostname || id, publicKey, fingerprint: fp, state: "adopted", companies, shellSlots: Math.max(1, Math.floor(cores / 2)),
+        id, name: name.trim() || caps?.hostname || id, publicKey, fingerprint: fp, state: "adopted", companies, shellSlots: caps ? workerLimits(caps).shellSlots : 1,
         inferenceSlots: caps?.inference ? 1 : 0, draining: false, disabled: false, createdAt: this.now(), adoptedBy: by, lastSeen: null, version: null, capabilities: caps, transport: { provider: "unknown", address: remote }, cleanup: [],
       };
       s.workers[id] = rec;
@@ -380,7 +398,7 @@ export class FabricHub {
     } else if (mode === "auth") {
       return void this.audit("worker", "connect.unknown", wantId, `${remote} ${fp}`), null;
     } else {
-      const caps = auth.caps ?? null;
+      const caps = validCapabilities(auth.caps) ? auth.caps : null;
       if (auth.pairing) {
         const p = this.consumePairing(auth.pairing);
         if (!p) return void this.audit("worker", "pairing.rejected", undefined, `${remote} ${fp} (code unknown, used, cancelled, expired or wrong)`), null;
@@ -437,8 +455,8 @@ export class FabricHub {
     this.audit("worker", "worker.connect", rec.id, remote);
     this.emit("worker", { id: rec.id });
     // Anything owed from while it was away.
-    const owed = this.worker(rec.id)?.cleanup ?? [];
-    for (const path of owed) void this.call(rec.id, "ws.remove", { path }).then(() => this.mutate((s) => { const w = s.workers[rec.id]; if (w) w.cleanup = w.cleanup.filter((p) => p !== path); })).catch(() => {});
+    this.retryRemovals(rec.id);
+    this.retryReleases(rec.id);
     return conn;
   }
 
@@ -473,12 +491,12 @@ export class FabricHub {
     switch (m.ev) {
       case "hb": {
         const hb = m.hb as Heartbeat;
-        if (hb && typeof hb === "object") conn.hb = { at: this.now(), loadAvg: num(hb.loadAvg), freeMemMb: num(hb.freeMemMb), running: num(hb.running) ?? 0, inferenceRunning: num(hb.inferenceRunning) ?? 0, inferenceQueued: num(hb.inferenceQueued) ?? 0 };
+        if (hb && typeof hb === "object") conn.hb = { at: this.now(), loadAvg: num(hb.loadAvg), freeMemMb: num(hb.freeMemMb), swapUsedMb: num(hb.swapUsedMb) ?? 0, loadedModels: validLoadedModels(hb.loadedModels), running: num(hb.running) ?? 0, inferenceRunning: num(hb.inferenceRunning) ?? 0, inferenceQueued: num(hb.inferenceQueued) ?? 0 };
         break;
       }
       case "caps": {
-        const caps = m.caps as Capabilities;
-        if (!caps || typeof caps !== "object" || typeof caps.arch !== "string") break;
+        const caps = m.caps;
+        if (!validCapabilities(caps)) { this.audit("worker", "caps.rejected", conn.workerId, "malformed capability report"); break; }
         this.mutate((s) => {
           const w = s.workers[conn.workerId];
           if (!w) return;
@@ -488,7 +506,7 @@ export class FabricHub {
           w.lastSeen = this.now();
           // The first report decides the default inference lane count; an operator's later setting is kept.
           if (!had) w.inferenceSlots = caps.inference ? 1 : 0;
-          if (!had) w.shellSlots = Math.max(1, Math.floor(caps.cpu.cores / 2));
+          if (!had) w.shellSlots = workerLimits(caps).shellSlots;
           const prov = (caps.networks ?? []).find((n) => n.address && w.transport?.address.includes(n.address));
           if (prov && w.transport) w.transport.provider = prov.provider;
         });
@@ -593,14 +611,15 @@ export class FabricHub {
   setup(id: string) {
     const w = this.worker(id);
     if (!w || w.state !== "adopted") throw new HttpError(404, "not_found", "No such worker.");
-    if (!w.capabilities) throw new HttpError(409, "no_capabilities", "This worker hasn't reported its hardware yet.");
+    const caps = reported(w);
+    if (!caps) throw new HttpError(409, "no_capabilities", "This worker hasn't reported its hardware yet.");
     return {
       workerId: id,
       name: w.name,
       online: this.workers().find((x) => x.id === id)?.online === true,
-      setupMode: w.capabilities.setupMode ?? null,
-      usable: usableMemory(w.capabilities),
-      recommendations: recommendModels(w.capabilities),
+      setupMode: caps.setupMode ?? null,
+      usable: usableMemory(caps),
+      recommendations: recommendModels(caps),
     };
   }
 
@@ -647,8 +666,10 @@ export class FabricHub {
   }
 
   /** Reserves capacity on a compatible worker and prepares the run's workspace. Selection and reservation are one synchronous step. */
-  async acquire(companyId: string, a: { agentId: string; runId: string; environmentId: string; workerId?: string | null; requirements?: Requirements; needsInference?: boolean; workspaceKey?: string; reuse?: boolean }): Promise<LeaseRec> {
+  async acquire(companyId: string, a: { agentId: string; runId: string; environmentId: string; workerId?: string | null; requirements?: Requirements; needsInference?: boolean; workspaceKey?: string; reuse?: boolean }, handedOver = false): Promise<LeaseRec> {
     if (!ID.test(a.agentId) || !ID.test(a.runId) || !ID.test(a.environmentId)) throw new HttpError(400, "bad_request", "Bad agent, run or environment id.");
+    const invalid = requirementErrors(a.requirements);
+    if (invalid.length) throw new HttpError(400, "bad_request", invalid.join(", "));
     const wsKey = sanitizeKey(a.workspaceKey || a.runId);
     let created: LeaseRec;
     {
@@ -656,10 +677,11 @@ export class FabricHub {
       const dup = Object.values(s.leases).find((l) => l.state === "active" && l.companyId === companyId && l.agentId === a.agentId && l.workspace.endsWith(`/${wsKey}`));
       // A kept (reusable) lease the engine has not released is the same agent coming back to its own workspace: hand it back.
       // It gets a new lease on the same workspace; the old one is released so two runs never share one lease.
-      if (dup && a.reuse && dup.environmentId === a.environmentId) {
-        this.mutate((st) => { const o = st.leases[dup.id]; if (o) { o.state = "released"; o.releasedAt = this.now(); } });
+      if (dup && !handedOver && a.reuse && dup.environmentId === a.environmentId) {
+        if ([...(this.conns.get(dup.workerId)?.execs.values() ?? [])].some((e) => e.leaseId === dup.id)) throw new HttpError(409, "lease_conflict", "That thread still has a running command.");
+        await this.release(companyId, dup.id);
         this.audit("provider", "lease.supersede", dup.workerId, dup.id);
-        return this.acquire(companyId, a);
+        return this.acquire(companyId, a, true);
       }
       if (dup) throw new HttpError(409, "lease_conflict", "That agent already holds a lease on this workspace.");
       const all = Object.values(s.workers).filter((w) => w.state === "adopted").map((w) => this.candidate(w, Object.values(s.leases)));
@@ -668,7 +690,9 @@ export class FabricHub {
       const sel = select(all, { companyId, workerId: prior?.workerId ?? a.workerId ?? null, requirements: a.requirements, needsInference: a.needsInference });
       if (!sel.ok) throw new HttpError(409, sel.code, `No worker can take this run: ${sel.reasons.map((r) => `${r.name}: ${r.reasons.join(", ")}`).join("; ") || "no workers are adopted"}`);
       const root = sel.worker.capabilities?.workspaceRoot ?? "/workspaces";
-      created = { id: `wl_${randomBytes(8).toString("hex")}`, workerId: sel.worker.id, companyId, agentId: a.agentId, runId: a.runId, environmentId: a.environmentId, workspace: `${root.replace(/\/+$/, "")}/${sanitizeKey(companyId)}/${sanitizeKey(a.agentId)}/${wsKey}`, state: "active", needsInference: !!a.needsInference, createdAt: this.now() };
+      const workspace = `${root.replace(/\/+$/, "")}/${sanitizeKey(companyId)}/${sanitizeKey(a.agentId)}/${wsKey}`;
+      this.requireFreeWorkspace(sel.worker.id, workspace);
+      created = { id: `wl_${randomBytes(8).toString("hex")}`, workerId: sel.worker.id, companyId, agentId: a.agentId, runId: a.runId, environmentId: a.environmentId, workspace, state: "active", needsInference: !!a.needsInference || !!a.requirements?.localModel, memoryMb: reservationMb({ companyId, ...a }), requirements: a.requirements ?? {}, createdAt: this.now() };
       this.mutate((st) => { st.leases[created.id] = created; });
     }
     try {
@@ -687,23 +711,54 @@ export class FabricHub {
     if (!l || l.companyId !== companyId) throw new HttpError(404, "not_found", "No such lease.");
     return l;
   }
+  /** An earlier lease may still be stopping commands in a workspace, or its files may be about to be deleted. */
+  private requireFreeWorkspace(workerId: string, workspace: string) {
+    const s = this.read();
+    if (Object.values(s.leases).some((l) => l.releasing && l.workerId === workerId && l.workspace === workspace)) throw new HttpError(409, "no_capacity", "The previous commands in that workspace are still stopping.");
+    if (s.workers[workerId]?.cleanup.includes(workspace)) throw new HttpError(409, "no_capacity", "The previous files in that workspace are still being removed.");
+  }
   private setLease(id: string, patch: Partial<LeaseRec>) {
     this.mutate((s) => { if (s.leases[id]) Object.assign(s.leases[id]!, patch); });
   }
 
-  async resume(companyId: string, id: string): Promise<LeaseRec> {
-    const l = this.lease(companyId, id);
+  /** Takes a kept lease back. Requests that overlap share one outcome, so a failed one can't deactivate a lease another was given. */
+  async resume(companyId: string, id: string, o: { requirements?: Requirements; needsInference?: boolean } = {}): Promise<LeaseRec> {
+    this.lease(companyId, id);
+    const busy = this.resuming.get(id);
+    if (busy) return busy;
+    const run = this.reactivate(companyId, id, o).finally(() => this.resuming.delete(id));
+    this.resuming.set(id, run);
+    return run;
+  }
+  private async reactivate(companyId: string, id: string, o: { requirements?: Requirements; needsInference?: boolean }): Promise<LeaseRec> {
+    const saved = this.lease(companyId, id);
+    const invalid = requirementErrors(o.requirements);
+    if (invalid.length) throw new HttpError(400, "bad_request", invalid.join(", "));
+    // The environment as it is now decides. Leases from before requirements were saved have no other source for them.
+    const l: LeaseRec = o.requirements ? { ...saved, requirements: o.requirements, needsInference: !!o.needsInference || !!o.requirements.localModel, memoryMb: reservationMb({ companyId, ...o }) } : saved;
+    const previous = l.state;
     const w = this.worker(l.workerId);
     if (l.state === "destroyed" || !w || w.state !== "adopted") throw new HttpError(410, "expired", "That lease is gone.");
     if (l.state !== "active") {
+      // "Gone" lets the provider start a fresh lease on another worker.
+      if (w.disabled || w.draining) throw new HttpError(410, "expired", "The worker is not taking work.");
+      this.requireFreeWorkspace(l.workerId, l.workspace);
       const s = this.read();
       const c = this.candidate(w, Object.values(s.leases));
-      if (!c.online) throw new HttpError(409, "offline", "The worker is offline.");
-      if (w.disabled || w.draining) throw new HttpError(410, "expired", "The worker is not taking work.");
-      if (c.shellLeases >= c.shellSlots) throw new HttpError(409, "no_capacity", "All shell slots are in use.");
-      this.setLease(id, { state: "active" });
+      const sel = select([c], { companyId, requirements: { ...l.requirements, memoryMb: leaseMemoryMb(l) }, needsInference: l.needsInference });
+      if (!sel.ok) throw new HttpError(409, sel.code, sel.reasons.flatMap((r) => r.reasons).join(", "));
+      // Commands may start from here on, so an earlier confirmed stop no longer counts, even if this resume fails.
+      this.setLease(id, { state: "active", releasing: undefined, memoryMb: leaseMemoryMb(l), requirements: l.requirements, needsInference: l.needsInference });
+    } else if (l.requirements?.localModel) {
+      // It already holds its slot and memory, but the model may have changed since it was admitted.
+      const caps = reported(w);
+      const why = caps ? modelErrors(caps, l.requirements.localModel) : ["capabilities not reported yet"];
+      if (why.length) throw new HttpError(409, "no_match", why.join(", "));
+      // Charge a lease saved without its requirements what the model really needs.
+      if (!saved.requirements) this.setLease(id, { requirements: l.requirements, needsInference: true });
     }
-    await this.call(l.workerId, "ws.ensure", { path: l.workspace, mode: "directory" });
+    try { await this.call(l.workerId, "ws.ensure", { path: l.workspace, mode: "directory" }); }
+    catch (e) { if (previous !== "active" && this.read().leases[id]?.state === "active") this.setLease(id, { state: previous }); throw e; }
     this.audit("provider", "lease.resume", l.workerId, id);
     return this.lease(companyId, id);
   }
@@ -721,6 +776,7 @@ export class FabricHub {
     if (l.state !== "active") throw new HttpError(409, "lease_inactive", "The lease is not active.");
     const w = this.worker(l.workerId);
     if (!w || w.state !== "adopted") throw new HttpError(410, "expired", "The worker is gone.");
+    if (w.disabled || (w.companies && !w.companies.includes(companyId))) throw new HttpError(403, "worker_unavailable", "The worker is disabled or no longer allows this organization.");
     const conn = this.conns.get(l.workerId);
     if (!conn || !this.online(l.workerId)) throw new HttpError(409, "offline", "The worker is offline.");
     if (typeof p.command !== "string" || !p.command || p.command.length > 4096 || (p.args ?? []).some((x) => typeof x !== "string")) throw new HttpError(400, "bad_request", "Bad command.");
@@ -747,46 +803,111 @@ export class FabricHub {
     });
   }
 
-  private async killAll(workerId: string, owner?: string) {
-    if (!this.conns.has(workerId)) return;
-    await this.call(workerId, "cancel", { target: "*", owner }, 15_000).catch(() => {});
+  private async killAll(workerId: string) {
+    if (this.conns.has(workerId)) await this.call(workerId, "cancel", { target: "*" }, 15_000).catch(() => {});
+  }
+
+  /** Stops a lease's commands. True only once the worker reports that nothing is left running for it. */
+  private stopCommands(l: LeaseRec): Promise<boolean> {
+    const busy = this.stopping.get(l.id);
+    if (busy) return busy;
+    const run = this.cancelUntilNone(l).finally(() => this.stopping.delete(l.id));
+    this.stopping.set(l.id, run);
+    return run;
+  }
+  private async cancelUntilNone(l: LeaseRec): Promise<boolean> {
+    // `cancelled` counts what was still running when the worker was asked, and older workers answer at once: only 0 is proof.
+    const until = Date.now() + 15_000;
+    try {
+      for (let left = 15_000; left > 0; left = until - Date.now()) {
+        const r = await this.call<{ cancelled?: unknown }>(l.workerId, "cancel", { target: "*", owner: l.id }, left);
+        if (r?.cancelled === 0) return true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    } catch { /* offline, or its commands have not stopped: retryReleases asks again */ }
+    return false;
+  }
+
+  /** Asks again to stop what a released lease left running, so one failed cancel can't hold a slot until a reconnect. */
+  private retryReleases(workerId: string) {
+    for (const l of this.leases(workerId).filter((l) => l.releasing && !this.stopping.has(l.id))) {
+      void (l.state === "destroyed" ? this.destroy(l.companyId, l.id) : this.finishRelease(l)).catch(() => {});
+    }
+  }
+
+  /** Asks again for every workspace removal still owed. */
+  private retryRemovals(workerId: string) {
+    for (const path of this.worker(workerId)?.cleanup ?? []) void this.removeOwed(workerId, path);
+  }
+
+  private removeOwed(workerId: string, path: string): Promise<void> {
+    const key = `${workerId} ${path}`;
+    const busy = this.removing.get(key);
+    if (busy) return busy;
+    const paid = () => this.mutate((s) => { const w = s.workers[workerId]; if (w) w.cleanup = w.cleanup.filter((p) => p !== path); });
+    // State saved by an earlier version can owe a path that a newer lease already uses. Its files are that lease's now.
+    if (this.leases(workerId).some((l) => l.state === "active" && l.workspace === path)) return Promise.resolve(paid());
+    const run = this.call(workerId, "ws.remove", { path }).then(paid, () => { /* still owed: the sweep or a reconnect asks again */ }).finally(() => this.removing.delete(key));
+    this.removing.set(key, run);
+    return run;
+  }
+
+  private async finishRelease(l: LeaseRec) {
+    if (await this.stopCommands(l) && this.read().leases[l.id]?.state !== "destroyed") this.setLease(l.id, { releasing: false });
   }
 
   async release(companyId: string, id: string): Promise<LeaseRec> {
     const l = this.lease(companyId, id);
+    if (l.state === "destroyed") return this.destroy(companyId, id);
     if (l.state === "active") {
       // State first: while the cancel is in flight no new command may be admitted on this lease.
-      this.setLease(id, { state: "released", releasedAt: this.now() });
-      await this.killAll(l.workerId, id);
+      this.setLease(id, { state: "released", releasing: true, releasedAt: this.now() });
+      await this.finishRelease(l);
       this.audit("provider", "lease.release", l.workerId, id);
       this.emit("lease", { id });
-    }
+    } else if (l.releasing) await this.finishRelease(l);
     return this.lease(companyId, id);
   }
   async stop(companyId: string, id: string): Promise<LeaseRec> {
     const l = this.lease(companyId, id);
-    if (l.state === "destroyed") return l;
-    this.setLease(id, { state: "stopped", releasedAt: this.now() });
-    await this.killAll(l.workerId, id);
+    if (l.state === "destroyed") return this.destroy(companyId, id);
+    // Once confirmed it stays confirmed: such a lease admits no command, so an offline worker must not reopen the question.
+    const confirmed = l.state !== "active" && l.releasing === false;
+    this.setLease(id, { state: "stopped", releasing: !confirmed, releasedAt: this.now() });
+    if (!confirmed) await this.finishRelease(l);
     this.audit("provider", "lease.stop", l.workerId, id);
     this.emit("lease", { id });
     return this.lease(companyId, id);
   }
-  /** Destroys the run: its processes, its workspace and its lease. The worker itself is never touched. */
+  /**
+   * Destroys the run: its processes, its workspace and its lease. The worker itself is never touched. While the
+   * commands are not confirmed stopped the lease comes back still `releasing`, and `retryReleases` finishes the job.
+   */
   async destroy(companyId: string, id: string): Promise<LeaseRec> {
     const l = this.read().leases[id];
     if (!l || l.companyId !== companyId) return { id, workerId: "", companyId, agentId: "", runId: "", environmentId: "", workspace: "", state: "destroyed", needsInference: false, createdAt: 0 };
-    this.mutate((s) => { delete s.leases[id]; });
-    await this.killAll(l.workerId, id);
-    try {
-      await this.call(l.workerId, "ws.remove", { path: l.workspace });
-    } catch {
-      // Offline: the removal is owed and happens when the worker reconnects.
-      this.mutate((s) => { const w = s.workers[l.workerId]; if (w && !w.cleanup.includes(l.workspace)) w.cleanup.push(l.workspace); });
-    }
+    // An offline worker can't take back an earlier confirmation; one that is online is asked again.
+    const settled = () => l.state !== "active" && l.releasing === false && !this.online(l.workerId);
+    this.setLease(id, { state: "destroyed", releasing: true });
+    const done: LeaseRec = { ...l, state: "destroyed", releasing: false };
+    // Do not free a slot or remove live files until the worker reports nothing left. A revoked worker never can: it cannot reconnect.
+    const adopted = () => this.worker(l.workerId)?.state === "adopted";
+    if (!await this.stopCommands(l) && adopted() && !settled()) return { ...done, releasing: true };
+    this.mutate((s) => {
+      if (!s.leases[id]) return;
+      // A later lease on the same kept workspace owns the files now, and nothing is removed under commands that may still run.
+      // Whichever of those leases is destroyed last removes the files.
+      const taken = Object.values(s.leases).some((x) => x.id !== id && x.workerId === l.workerId && x.workspace === l.workspace && (x.state === "active" || x.releasing || x.createdAt > l.createdAt));
+      const w = s.workers[l.workerId];
+      // Owed before it is tried, so a failure or a restart can't lose the removal or hand the path to a new lease.
+      if (!taken && w?.state === "adopted" && !w.cleanup.includes(l.workspace)) w.cleanup.push(l.workspace);
+    });
+    // The lease stays listed until the removal was tried, so nobody sees it gone, or is told so, while its files are being deleted.
+    if (this.worker(l.workerId)?.cleanup.includes(l.workspace)) await this.removeOwed(l.workerId, l.workspace);
+    if (!this.mutate((s) => !!s.leases[id] && delete s.leases[id])) return done;
     this.audit("provider", "lease.destroy", l.workerId, id);
     this.emit("lease", { id });
-    return { ...l, state: "destroyed" };
+    return done;
   }
 
   // ---- lifecycle
@@ -796,6 +917,7 @@ export class FabricHub {
     if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => {
       for (const c of [...this.conns.values()]) if (this.now() - c.lastFrame > this.hbMs * 3) { c.sock.terminate(); this.dropConn(c); }
+      for (const id of this.conns.keys()) { this.retryRemovals(id); this.retryReleases(id); }
       this.expirePending();
     }, Math.max(1000, this.hbMs));
     this.sweepTimer.unref();

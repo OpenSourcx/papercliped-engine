@@ -43,8 +43,8 @@ export class Control {
   acquire(b: Record<string, unknown>, timeoutMs: number) {
     return this.post<{ leaseId: string; workerId: string; workerName: string; workspace: string }>("/control/v1/leases", b, timeoutMs);
   }
-  resume(id: string) {
-    return this.post<{ leaseId: string; workspace: string; workerId: string }>(`/control/v1/leases/${encodeURIComponent(id)}/resume`, {});
+  resume(id: string, b: Record<string, unknown>) {
+    return this.post<{ leaseId: string; workspace: string; workerId: string }>(`/control/v1/leases/${encodeURIComponent(id)}/resume`, b);
   }
   workspace(id: string, b: Record<string, unknown>) {
     return this.post<{ cwd: string }>(`/control/v1/leases/${encodeURIComponent(id)}/workspace`, b);

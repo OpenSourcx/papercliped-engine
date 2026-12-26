@@ -16,7 +16,7 @@ export interface WorkerConfig {
   prefer: string | null;
   /** Ollama (or compatible) URL on this node; empty means detect. */
   ollamaUrl: string;
-  inference: { gatePort: number; slots: number; maxContext: number | null };
+  inference: { gatePort: number; slots: number; /** null: chosen from the GPU memory (contextLimit). */ maxContext: number | null };
   revoked: boolean;
   /** Who executes setup steps after pairing: Pin through the helper, or the person with Pin's guidance. */
   setupMode: "pin" | "self" | null;
@@ -47,7 +47,8 @@ export class WorkerFiles {
   config(): WorkerConfig {
     const f = join(this.dir, "config.json");
     if (!existsSync(f)) return defaults(this.dir);
-    return { ...defaults(this.dir), ...(JSON.parse(readFileSync(f, "utf8")) as Partial<WorkerConfig>) };
+    const saved = JSON.parse(readFileSync(f, "utf8")) as Partial<WorkerConfig>;
+    return { ...defaults(this.dir), ...saved, inference: { ...defaults(this.dir).inference, ...saved.inference } };
   }
   saveConfig(c: WorkerConfig) {
     writeAtomic(join(this.dir, "config.json"), JSON.stringify(c, null, 2), 0o640);

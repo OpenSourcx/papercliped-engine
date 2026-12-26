@@ -32,6 +32,13 @@ describe("config", () => {
     expect(checkConfig(parseConfig({ controlToken: "x" })).errors).toEqual([]);
     expect(checkConfig(parseConfig({ controlToken: "x", timeoutMs: 5 })).errors.join(" ")).toMatch(/timeoutMs/);
   });
+  it("keeps physical-memory requirements and refuses invalid budgets", () => {
+    const c = parseConfig({ controlToken: "x", requirements: { memoryMb: 4096, minFreeMemMb: 1024 } });
+    expect(c.requirements).toEqual({ memoryMb: 4096, minFreeMemMb: 1024 });
+    expect(checkConfig(c).errors).toEqual([]);
+    expect(checkConfig(parseConfig({ controlToken: "x", requirements: { memoryMb: -1 } })).errors).toContain("memoryMb must be a positive integer in MiB.");
+    expect(checkConfig(parseConfig({ controlToken: "x", requirements: { memoryMb: "4096" } })).errors).toContain("memoryMb must be a positive integer in MiB.");
+  });
 });
 
 describe("Paperclip environment harness", () => {
@@ -61,13 +68,15 @@ describe("Paperclip environment harness", () => {
   it("runs the reusable lifecycle: release keeps the workspace, resume brings it back, destroy removes it", async () => {
     const { plugin, h } = harness();
     await plugin.definition.setup(h.ctx);
-    const config = cfg({ reuseLease: true });
+    const config = cfg({ reuseLease: true, requirements: { arch: "arm64" } });
     const b = base(config, "env-2");
     const lease = await h.acquireLease({ ...b, runId: "run-1", agentId: "agent-1" });
     expect(await h.releaseLease({ ...b, providerLeaseId: lease.providerLeaseId })).toBeUndefined();
     expect(fc.leases.get(lease.providerLeaseId!)!.state).toBe("released");
     const resumed = await h.resumeLease({ ...b, providerLeaseId: lease.providerLeaseId!, leaseMetadata: lease.metadata });
     expect(resumed.providerLeaseId).toBe(lease.providerLeaseId);
+    // The host judges a kept lease by what the environment asks for now.
+    expect(fc.resumed).toMatchObject({ requirements: { arch: "arm64" } });
     expect(fc.leases.get(lease.providerLeaseId!)!.state).toBe("active");
     expect((await h.execute({ ...b, lease: resumed, command: "true" })).exitCode).toBe(0);
     expect(await h.stopLease({ ...b, providerLeaseId: lease.providerLeaseId })).toEqual({ providerLeaseId: lease.providerLeaseId, state: "stopped" });
@@ -76,6 +85,24 @@ describe("Paperclip environment harness", () => {
     // Destroying again is not an error.
     expect(await h.destroyLease({ ...b, providerLeaseId: lease.providerLeaseId })).toMatchObject({ state: "destroyed" });
     assertEnvironmentEventOrder(h.environmentEvents, ["acquireLease", "releaseLease", "resumeLease", "execute", "stopLease", "destroyLease", "resumeLease", "destroyLease"]);
+  });
+
+  it("gives no receipt while the commands are still stopping, and the normal one afterwards", async () => {
+    const { plugin, h } = harness();
+    await plugin.definition.setup(h.ctx);
+    const b = base(cfg({ reuseLease: false }), "env-stopping");
+    const lease = await h.acquireLease({ ...b, runId: "r", agentId: "a" });
+    const p = { ...b, providerLeaseId: lease.providerLeaseId };
+    try {
+      for (const how of ["conflict", "state"] as const) {
+        fc.stopping = how;
+        await expect(h.stopLease(p)).rejects.toThrow(/not confirmed/);
+        await expect(h.destroyLease(p)).rejects.toThrow(/not confirmed/);
+        await expect(h.releaseLease(p)).rejects.toThrow(/not confirmed/);
+      }
+    } finally { fc.stopping = null; }
+    expect(await h.stopLease(p)).toEqual({ providerLeaseId: lease.providerLeaseId, state: "stopped" });
+    expect(await h.destroyLease(p)).toEqual({ providerLeaseId: lease.providerLeaseId, state: "destroyed" });
   });
 
   it("never asks the Fabric to touch a node: only lease paths are ever called", async () => {

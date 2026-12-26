@@ -7,7 +7,7 @@
 | Install or operate a node | [Install](INSTALL.md), [user guide](USER-GUIDE.md), [CLI](CLI.md), [backup](BACKUP.md), [upgrades](UPGRADING.md) |
 | Understand the system | [Architecture](ARCHITECTURE.md), [repository map](REPOSITORY-MAP.md), [engine integration and agent containers](ENGINE.md), [Proxmox sandbox provider](PROXMOX-SANDBOX.md), [model Router](ROUTER.md) |
 | Understand exposure and permissions | [Security](SECURITY.md), [Integrated Access Control](ACCESS.md), [vault](VAULT.md), [access and identity](ACCESS-IDENTITY-LINK-CONTRACT.md) |
-| Use or work on features | [Machines](MACHINE.md), [cluster](CLUSTER.md), [disks](DISKS.md), [organizations](ORGS.md), [Pin and automations](PIN.md), [connectors](CONNECTORS.md), [workers](WORKER-FABRIC-GUIDE.md) |
+| Use or work on features | [Machines](MACHINE.md), [cluster](CLUSTER.md), [disks](DISKS.md), [organizations](ORGS.md), [Pin and automations](PIN.md), [connectors](CONNECTORS.md), [workers](WORKER-FABRIC-GUIDE.md) ([readiness and memory](WORKER-READINESS.md)) |
 | Validate a change | [Contributor checks](../CONTRIBUTING.md), [end-to-end harness](E2E.md), [real-host report and test matrix](validation/README.md) |
 | Run an acceptance row | [Acceptance procedures](validation/ACCEPTANCE-PROCEDURES.md) and [the release gate](validation/RELEASE-ACCEPTANCE.md) |
 | Understand releases and planning | [Releasing](RELEASING.md), [updates](UPDATES.md), [changelog](../CHANGELOG.md), [roadmap](ROADMAP.md) and its [release checklist](ROADMAP.md#release-checklist), [stable-v1 ledger](STABLE-V1-LEDGER.md) |
