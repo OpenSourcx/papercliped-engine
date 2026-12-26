@@ -1,4 +1,4 @@
-import type { Capabilities, FabricOverview, Worker, WorkerHealth } from "../src/data/engine/fabric.ts";
+import type { Capabilities, FabricOverview, Management, Worker, WorkerHealth } from "../src/data/engine/fabric.ts";
 
 export const caps = (over: Partial<Capabilities> = {}): Capabilities => ({
   os: { name: "Ubuntu", version: "22.04" },
@@ -44,6 +44,16 @@ export const health = (over: Partial<WorkerHealth> = {}): WorkerHealth => ({
   ollama: { answering: true, version: "0.40.15", loaded: [{ name: "qwen2.5-coder:3b", sizeMb: 2048 }] },
   at: Date.now(),
   stale: false,
+  ...over,
+});
+
+export const management = (over: Partial<Management> = {}): Management => ({
+  hostKey: "0123456789abcdef0123456789abcdef",
+  release: "v1.4.0",
+  occupied: null,
+  notIdle: null,
+  pullable: [{ id: "llama3.2:3b", label: "Llama 3.2 3B", sizeGb: 2 }, { id: "llama3.2:1b", label: "Llama 3.2 1B", sizeGb: 1.3 }],
+  records: [],
   ...over,
 });
 
