@@ -5,7 +5,7 @@ declare global {
 }
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startAccessApp } from "./access-harness.ts";
-import { fakeCaps, newWorker, until } from "./fabric-harness.ts";
+import { fakeCaps, fakeHealth, newWorker, until } from "./fabric-harness.ts";
 import { decodePairing } from "@papercliped-engine/worker-fabric";
 
 /** The console API (docs/WORKER-FABRIC.md section 4) on the real host app: who may use it, the pairing and approval flow, scope and revocation. */
@@ -76,6 +76,12 @@ describe("/api/fabric", () => {
       const detail = await (await h.call("GET", `/api/fabric/workers/${id}`, { cookie: admin })).json();
       expect(detail.worker).toMatchObject({ name: "Orion", state: "adopted", companies: ["co1"], capabilities: { gpu: { present: true } } });
       expect(detail.audit.map((a: { action: string }) => a.action)).toContain("worker.adopt");
+      // Health goes to administrators only, as the rest of the worker does.
+      const health = await until(async () => (await (await h.call("GET", `/api/fabric/workers/${id}`, { cookie: admin })).json()).worker.health, 8000, "health in API");
+      expect(health).toEqual({ ...fakeHealth(), at: expect.any(Number), stale: false });
+      const denied = await h.call("GET", `/api/fabric/workers/${id}`, { cookie: sam });
+      expect(denied.status).toBe(403);
+      expect(await denied.text()).not.toContain("health");
 
       const patch = await h.call("PATCH", `/api/fabric/workers/${id}`, { cookie: admin }, { shellSlots: 3, inferenceSlots: 1, drain: true });
       expect((await patch.json()).worker).toMatchObject({ shellSlots: 3, draining: true });

@@ -1,8 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { LIMITS, ServerHandshake, fingerprint, generateIdentity, select, sha256hex, verificationString, newPairingSecret, encodePairing, recommendModels, usableMemory, type Candidate, type Capabilities, type Heartbeat, type Identity, type Requirements, type Transport, endpointsFor, type SchedRequest } from "@papercliped-engine/worker-fabric";
+import { LIMITS, ServerHandshake, fingerprint, generateIdentity, select, sha256hex, verificationString, newPairingSecret, encodePairing, recommendModels, usableMemory, type Candidate, type Capabilities, type Health, type Heartbeat, type Identity, type Requirements, type Transport, endpointsFor, type SchedRequest } from "@papercliped-engine/worker-fabric";
 import type { StateStore } from "../state.ts";
 import { HttpError } from "../http.ts";
-import { modelErrors, reservationMb, requirementErrors, validCapabilities, validLoadedModels, workerLimits } from "@papercliped-engine/worker-fabric";
+import { cleanHealth, modelErrors, reservationMb, requirementErrors, validCapabilities, validLoadedModels, workerLimits } from "@papercliped-engine/worker-fabric";
 
 /**
  * The Worker Fabric hub: the durable registry of adopted workers and everything the host decides about them. It owns
@@ -80,7 +80,7 @@ export interface Sock {
   on(event: "error", cb: (e: Error) => void): unknown;
 }
 type Session = { seal(v: unknown): string; open<T = unknown>(f: string): T };
-interface Conn { connectedAt: number; sock: Sock; session: Session; workerId: string; lastFrame: number; hb: Heartbeat | null; calls: Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>; execs: Map<string, Exec> }
+interface Conn { connectedAt: number; sock: Sock; session: Session; workerId: string; lastFrame: number; hb: Heartbeat | null; health: (Health & { at: number }) | null; calls: Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>; execs: Map<string, Exec> }
 interface Exec { onOut: (stream: "stdout" | "stderr", data: string) => void; resolve: (r: ExecResult) => void; leaseId: string; secrets: string[] }
 export interface ExecResult { exitCode: number | null; signal: string | null; timedOut: boolean }
 interface PendingConn { rec: PendingRec; conn: { sock: Sock; session: Session }; settle: (r: { approved: true; name: string; companies: string[] | null; by: string } | { approved: false }) => void }
@@ -213,6 +213,8 @@ export class FabricHub {
       lastSeen: c ? this.now() : w.lastSeen, connectedSince: c ? c.connectedAt : null, transport: w.transport, companies: w.companies, shellSlots: w.shellSlots, inferenceSlots: w.inferenceSlots,
       usage: { shellLeases: leases.length, reservedMemoryMb: leases.reduce((n, l) => n + (leaseMemoryMb(l)), 0), inferenceRunning: c?.hb?.inferenceRunning ?? 0, inferenceQueued: c?.hb?.inferenceQueued ?? 0, loadAvg: c?.hb?.loadAvg ?? null, freeMemMb: c?.hb?.freeMemMb ?? null, swapUsedMb: c?.hb?.swapUsedMb ?? null },
       capabilities: reported(w),
+      // Display only: `candidate` must never read it.
+      health: c?.health && this.online(w.id) ? { ...c.health, stale: this.now() - c.health.at > LIMITS.healthMs * 3 } : null,
     };
   }
   workers() {
@@ -444,7 +446,7 @@ export class FabricHub {
       old.sock.close(4409, "replaced");
       this.dropConn(old);
     }
-    const conn: Conn = { connectedAt: this.now(), sock, session, workerId: rec.id, lastFrame: this.now(), hb: null, calls: new Map(), execs: new Map() };
+    const conn: Conn = { connectedAt: this.now(), sock, session, workerId: rec.id, lastFrame: this.now(), hb: null, health: null, calls: new Map(), execs: new Map() };
     this.conns.set(rec.id, conn);
     this.mutate((s) => {
       const w = s.workers[rec.id]!;
@@ -492,6 +494,11 @@ export class FabricHub {
       case "hb": {
         const hb = m.hb as Heartbeat;
         if (hb && typeof hb === "object") conn.hb = { at: this.now(), loadAvg: num(hb.loadAvg), freeMemMb: num(hb.freeMemMb), swapUsedMb: num(hb.swapUsedMb) ?? 0, loadedModels: validLoadedModels(hb.loadedModels), running: num(hb.running) ?? 0, inferenceRunning: num(hb.inferenceRunning) ?? 0, inferenceQueued: num(hb.inferenceQueued) ?? 0 };
+        break;
+      }
+      case "health": {
+        const health = cleanHealth(m.health);
+        if (health) conn.health = { ...health, at: this.now() };
         break;
       }
       case "caps": {
