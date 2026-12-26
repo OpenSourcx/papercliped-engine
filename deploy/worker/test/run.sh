@@ -297,7 +297,7 @@ ask logs worker | sed 's/^worker$/ollama/' | helper; check "a changed argument" 
 for a in restart-worker "model-pull llama3.2:1b" "model-remove llama3.2:1b" shell; do ask $a | helper; check "the action ${a%% *}" says "doesn't do this action"; done
 ask logs "--since=today" | helper; check "a bad log name" says "Bad argument"
 ask update "v1.0.0/../../evil" | helper; check "a bad tag" says "Bad argument"
-ask restart-ollama | helper restart-ollama; check "any command line argument" says "takes no arguments"
+ask restart-ollama >"$WORK/request"; helper restart-ollama <"$WORK/request"; check "any command line argument" says "takes no arguments"
 cp "$H/data/config.json" "$H/config.bak"; adopted "$(cat "$WORK/other.key.raw")" wrk_ffffffffffff
 KEY=other; W4=wrk_ffffffffffff; ask restart-ollama | helper; check "another host's key and id, although config.json names them now" says "isn't signed by the host"; KEY=host; W4=
 cp "$H/config.bak" "$H/data/config.json"
