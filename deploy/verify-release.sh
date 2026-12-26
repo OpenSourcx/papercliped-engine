@@ -6,7 +6,10 @@
 # pinned in the repository (deploy/release-signing.pub) and shipped inside every release; a download is only believed
 # if the manifest's signature verifies against that key. Only openssl (3.x or 1.1.1+) and coreutils are needed.
 #
-#   epc_verify_release <tarball> <manifest> <signature> <public-key-file> [expected-version] [installed-version]
+#   epc_verify_release <tarball> <manifest> <signature> <public-key-file> [expected-version] [installed-version] [worker]
+#
+# With "worker" as the last argument it checks a worker release instead (deploy/worker/epw-admin): the manifest must then name
+# epaperclip-worker-<its version>.tar.gz, and nothing else changes. Neither kind of manifest passes as the other.
 #
 # Returns 0 only when ALL of these hold; otherwise returns 1 with a plain-language reason in EPC_VERIFY_ERROR:
 #   - the key file exists and openssl can read it
@@ -31,7 +34,7 @@ epc_ver_lt() {
 }
 
 epc_verify_release() {
-  local tar="$1" man="$2" sig="$3" key="$4" want="${5:-}" have="${6:-}"
+  local tar="$1" man="$2" sig="$3" key="$4" want="${5:-}" have="${6:-}" file=epaperclip.tar.gz
   EPC_VERIFY_ERROR=""
   local bin="" v h n s
   command -v openssl >/dev/null 2>&1 || { EPC_VERIFY_ERROR="openssl is needed to check the release's signature and is not installed (apt-get install -y openssl)"; return 1; }
@@ -55,7 +58,8 @@ epc_verify_release() {
   v="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$man" | head -n1)"
   h="$(sed -n 's/^ *"sha256": *"\([^"]*\)".*/\1/p' "$man" | head -n1)"
   s="$(sed -n 's/^ *"size": *\([0-9][0-9]*\).*/\1/p' "$man" | head -n1)"
-  [ "$n" = "epaperclip.tar.gz" ] || { EPC_VERIFY_ERROR="the signed manifest is for a different file ('${n:-none}'), not epaperclip.tar.gz"; return 1; }
+  [ "${7:-}" != worker ] || file="epaperclip-worker-$v.tar.gz"
+  [ "$n" = "$file" ] || { EPC_VERIFY_ERROR="the signed manifest is for a different file ('${n:-none}'), not $file"; return 1; }
   [[ "$v" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z.]{1,40})?$ ]] || { EPC_VERIFY_ERROR="the signed manifest has no valid version"; return 1; }
   [[ "$h" =~ ^[0-9a-f]{64}$ ]] || { EPC_VERIFY_ERROR="the signed manifest has no valid SHA-256"; return 1; }
   if [ "$(sha256sum <"$tar" | cut -d' ' -f1)" != "$h" ] || { [ -n "$s" ] && [ "$(wc -c <"$tar" | tr -d ' ')" != "$s" ]; }; then

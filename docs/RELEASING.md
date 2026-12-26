@@ -38,7 +38,11 @@ required reviewers.
 | the `.deb` | the APT repository's own key (`scripts/publish-apt.sh`) | the APT repository (stable releases only) |
 | the npm package `epaperclip` | npm provenance (Trusted Publishing) | npm (`latest`, or `next` for a candidate) |
 
-The worker release keeps its own version (`packages/worker-daemon/package.json`), not the tag's. A manifest names the file it
+The worker tarball holds the program, `install.sh`, `VERSION` and what lets a host manage the worker: `install-manage.sh`, the root
+helper `epw-admin`, `verify-release.sh` and `release-signing.pub`.
+
+The worker release keeps its own version (`packages/worker-daemon/package.json`), not the tag's. Raise it when the worker changed:
+the console's "Update worker" installs the worker from the host's tag and refuses one that isn't newer. A manifest names the file it
 signs, so the host's and the worker's can't stand in for each other. `npm/epaperclip/scripts/prepack.mjs` refuses to pack
 without both signed releases.
 

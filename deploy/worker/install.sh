@@ -8,6 +8,8 @@
 #   sudo ./install.sh --rollback              go back to the previous version
 #   sudo ./install.sh --uninstall [--purge]   remove the service (keeps its key, settings and workspaces; --purge also
 #                                             removes the key and settings, --purge-workspaces the workspaces too)
+#   sudo ./install.sh --program-only          replace only the program of an installed worker, and go back by itself if the new
+#                                             one doesn't stay up; for updates started from the console (install-manage.sh)
 #   ./install.sh --user [--fetch-node]       install for the current user only, with no root: files under ~/.local, a user
 #                                             systemd service, workspaces in ~/epaperclip-workspaces. --fetch-node downloads the
 #                                             pinned, checksum-verified Node.js into the install (when the machine has none).
@@ -33,6 +35,9 @@ WORKSPACES="${EPW_WORKSPACES:-/workspaces}"
 BIN_DIR="${EPW_BIN_DIR:-/usr/local/bin}"
 SVC_USER="${EPW_USER:-epaperclip-worker}"
 UNIT="$UNIT_DIR/epaperclip-worker.service"
+# Only install-manage.sh creates these two; --uninstall removes them.
+ADMIN_DIR="${EPW_ADMIN_DIR:-/opt/epaperclip-worker-admin}"
+SUDO_RULE="${EPW_SUDOERS_DIR:-/etc/sudoers.d}/epaperclip-worker"
 MIN_NODE=22
 # The Node.js --fetch-node installs, pinned by version and checksum (https://nodejs.org/dist/v24.21.0/SHASUMS256.txt, same pin as the host installer).
 NODE_VERSION="24.21.0"
@@ -51,11 +56,11 @@ while [ $# -gt 0 ]; do
     --tarball) TARBALL="${2:?--tarball needs a file}"; shift ;;
     --sha256) SHA="${2:?--sha256 needs a value}"; shift ;;
     --user) USER_MODE=1 ;; --fetch-node) FETCH_NODE=1 ;;
-    --rollback) MODE=rollback ;; --uninstall) MODE=uninstall ;; --status) MODE=status ;; --check) MODE=check ;;
+    --rollback) MODE=rollback ;; --uninstall) MODE=uninstall ;; --program-only) MODE=program ;; --status) MODE=status ;; --check) MODE=check ;;
     --purge) PURGE=1 ;; --purge-workspaces) PURGE=1; PURGE_WS=1 ;;
     --name) NAME="${2:?}"; shift ;; --ollama-url) OLLAMA="${2:?}"; shift ;; --max-context) MAXCTX="${2:?}"; shift ;; --slots) SLOTS="${2:?}"; shift ;;
     --workspaces) WORKSPACES="${2:?}"; shift ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -137,6 +142,20 @@ fetch_node() {
   say "Node.js $("$PREFIX/node/bin/node" -v) is in $PREFIX/node"
 }
 
+# Puts the program in <folder> in place, keeping the previous one and its version for --rollback.
+install_program() {
+  local src="$1" new="$PREFIX/epaperclip-worker.mjs"
+  if [ -f "$new" ] && ! cmp -s "$new" "$src/epaperclip-worker.mjs"; then
+    cp -p "$new" "$new.prev"
+    if [ -f "$PREFIX/VERSION" ]; then cp -p "$PREFIX/VERSION" "$PREFIX/VERSION.prev"; else rm -f "$PREFIX/VERSION.prev"; fi
+    say "kept the previous version for --rollback"
+  fi
+  install -m 0644 "$src/epaperclip-worker.mjs" "$new.tmp" && mv -f "$new.tmp" "$new"
+  # Updates from the console compare against this; a folder that doesn't say its version leaves it unknown.
+  if [ -f "$src/VERSION" ]; then install -m 0644 "$src/VERSION" "$PREFIX/VERSION"; else rm -f "$PREFIX/VERSION"; fi
+  if [ -f "$src/install-aider.sh" ]; then install -m 0755 "$src/install-aider.sh" "$PREFIX/install-aider.sh"; fi
+}
+
 do_install() {
   check || exit 1
   local src="$HERE"
@@ -164,9 +183,7 @@ do_install() {
   [ "$USER_MODE" = 1 ] || chown "$SVC_USER:$SVC_USER" "$DATA" "$WORKSPACES" 2>/dev/null || [ -n "${EPW_TEST:-}" ]
 
   local new="$PREFIX/epaperclip-worker.mjs" prev="$PREFIX/epaperclip-worker.mjs.prev"
-  if [ -f "$new" ] && ! cmp -s "$new" "$src/epaperclip-worker.mjs"; then cp -p "$new" "$prev"; say "kept the previous version for --rollback"; fi
-  install -m 0644 "$src/epaperclip-worker.mjs" "$new.tmp" && mv -f "$new.tmp" "$new"
-  if [ -f "$src/install-aider.sh" ]; then install -m 0755 "$src/install-aider.sh" "$PREFIX/install-aider.sh"; fi
+  install_program "$src"
 
   local tpl="$HERE/epaperclip-worker.service"; [ "$USER_MODE" = 0 ] || tpl="$HERE/epaperclip-worker.user.service"
   sed -e "s|@USER@|$SVC_USER|g" -e "s|@DATA@|$DATA|g" -e "s|@WORKSPACES@|$WORKSPACES|g" -e "s|@NODE@|$node|g" -e "s|@PREFIX@|$PREFIX|g" "$tpl" > "$UNIT.tmp"
@@ -222,14 +239,32 @@ do_rollback() {
   [ -f "$PREFIX/epaperclip-worker.mjs.prev" ] || die "there is no previous version to go back to"
   mv -f "$PREFIX/epaperclip-worker.mjs" "$PREFIX/epaperclip-worker.mjs.bad"
   mv -f "$PREFIX/epaperclip-worker.mjs.prev" "$PREFIX/epaperclip-worker.mjs"
+  if [ -f "$PREFIX/VERSION.prev" ]; then mv -f "$PREFIX/VERSION.prev" "$PREFIX/VERSION"; else rm -f "$PREFIX/VERSION"; fi
   [ -n "${EPW_TEST:-}" ] || $SC restart epaperclip-worker
   say "went back to the previous version"
+}
+
+# The unit, the settings, the key and every folder stay as they are, and nothing the worker's user can change is read or run.
+do_program() {
+  is_root && [ "$USER_MODE" = 0 ] || die "run as root (sudo), for a system-wide install"
+  [ -f "$PREFIX/epaperclip-worker.mjs" ] && [ -f "$UNIT" ] || die "there is no installed worker to update"
+  install_program "$HERE"
+  # A program that stops right after starting looks active for a moment, so systemd's restart count decides.
+  if $SC restart epaperclip-worker && sleep 12 && $SC is-active --quiet epaperclip-worker && [ "$($SC show -p NRestarts --value epaperclip-worker)" = 0 ]; then
+    say "updated the worker to $(cat "$PREFIX/VERSION")"
+    return
+  fi
+  say "the new version doesn't stay up; going back"
+  do_rollback
+  $SC reset-failed epaperclip-worker >/dev/null 2>&1 || true
+  exit 1
 }
 
 do_uninstall() {
   is_root || die "run as root (sudo)"
   if [ -z "${EPW_TEST:-}" ]; then $SC disable --now epaperclip-worker >/dev/null 2>&1 || true; fi
   rm -f "$UNIT" "$BIN_DIR/epaperclip-worker"
+  [ "$USER_MODE" = 1 ] || rm -rf "$ADMIN_DIR" "$SUDO_RULE"
   [ -z "${EPW_TEST:-}" ] && { $SC daemon-reload || true; }
   rm -rf "$PREFIX"
   if [ "$PURGE" = 1 ]; then
@@ -248,5 +283,6 @@ case "$MODE" in
   check) check && say "all prerequisites are met" ;;
   status) status ;;
   rollback) do_rollback ;;
+  program) do_program ;;
   uninstall) do_uninstall ;;
 esac

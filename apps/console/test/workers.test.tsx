@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { caps, health, overview, worker } from "./workers.fixtures.ts";
+import { caps, health, management, overview, worker } from "./workers.fixtures.ts";
 
 let live = true;
 vi.mock("../src/data/store.tsx", () => ({ useEngine: () => ({ live, setup: { deviceName: "pve" } }) }));
@@ -325,6 +325,114 @@ async function createCode() {
   await waitFor(() => expect(b.disabled).toBe(false));
   fireEvent.click(b);
 }
+
+describe("the Manage tab", () => {
+  const PATH = "/api/fabric/workers/w1/manage";
+  const open = async (w: Parameters<typeof worker>[0] = {}, m: Parameters<typeof management>[0] = {}, answer: () => unknown = () => ({})) => {
+    handlers["GET /api/fabric"] = () => overview();
+    handlers["GET /api/fabric/workers/w1"] = () => ({ worker: worker({ capabilities: caps({ management: "available" }), ...w }), leases: [], audit: [], management: management(m) });
+    handlers[`POST ${PATH}`] = answer;
+    wrap(<Routes><Route path="/pve/datacenter/workers/:id" element={<WorkerDetailPage />} /></Routes>, "/pve/datacenter/workers/w1");
+    fireEvent.click(await screen.findByRole("tab", { name: "Manage" }));
+    await screen.findByText("Recent requests");
+  };
+  const DISRUPTIVE = ["Restart worker", "Restart Ollama", "Update worker", "Remove model"];
+  const none = () => { for (const name of [...DISRUPTIVE, "Download model", "Read log"]) expect(screen.queryByRole("button", { name })).toBeNull(); };
+
+  it("asks before each disruptive action, naming the worker and the effect, and sends it only on confirm", async () => {
+    await open();
+    const cases = [["Restart worker", "restart-worker", /disconnects for a few seconds/], ["Restart Ollama", "restart-ollama", /Every loaded model is unloaded/], ["Update worker", "update", /release v1\.4\.0, checks its signature/], ["Remove model", "model-remove", /files are deleted/]] as const;
+    for (const [i, [name, action, effect]] of cases.entries()) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      let dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toMatch(/Orion/);
+      expect(dialog.textContent).toMatch(effect);
+      expect(sent("POST", PATH)).toHaveLength(i);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sent("POST", PATH)).toHaveLength(i);
+      fireEvent.click(screen.getByRole("button", { name }));
+      dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name }));
+      await waitFor(() => expect(sent("POST", PATH)).toHaveLength(i + 1));
+      expect(sent("POST", PATH)[i]!.body).toEqual(action === "model-remove" ? { action, arg: "qwen2.5-coder:3b" } : { action });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.getByRole("button", { name }).getAttribute("aria-busy")).toBeNull());
+    }
+  });
+
+  it("disables what would interrupt work and says why in the text; logs and downloads stay available", async () => {
+    await open({}, { notIdle: "Drain this worker first: 1 lease is still active or stopping." });
+    expect(screen.getByText("Drain this worker first: 1 lease is still active or stopping.")).toBeTruthy();
+    for (const name of DISRUPTIVE) {
+      const b = screen.getByRole("button", { name });
+      expect(b.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(b);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Model to download"), { target: { value: "llama3.2:1b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Download model" }));
+    expect(await screen.findByText(/llama3\.2:1b is downloading/)).toBeTruthy();
+    expect(sent("POST", PATH).map((c) => c.body)).toEqual([{ action: "model-pull", arg: "llama3.2:1b" }]);
+  });
+
+  it("shows a log, and an error when an action fails", async () => {
+    await open({}, {}, () => ({ text: "line one\ntoken=[redacted]\n" }));
+    fireEvent.change(screen.getByLabelText("Service"), { target: { value: "ollama" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read log" }));
+    expect((await screen.findByLabelText("Log of Ollama")).textContent).toBe("line one\ntoken=[redacted]\n");
+    expect(sent("POST", PATH)[0]!.body).toEqual({ action: "logs", arg: "ollama" });
+    handlers[`POST ${PATH}`] = () => json({ error: "The result is unknown. The worker disconnected.", code: "result_unknown" }, 504);
+    fireEvent.click(screen.getByRole("button", { name: "Restart Ollama" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Restart Ollama" }));
+    expect((await screen.findByText("The result is unknown. The worker disconnected.")).getAttribute("role")).toBe("alert");
+    expect(screen.queryByText("Ollama restarted.")).toBeNull();
+  });
+
+  it("lists recent requests, newest first, with who asked and what happened", async () => {
+    await open({}, { records: [{ n: 1, at: 1, actor: "sam@pve", action: "manage.logs", detail: "worker: done" }, { n: 2, at: 2, actor: "kim@pve", action: "manage.update", detail: "refused. Drain this worker first." }] });
+    const rows = within(screen.getByRole("list", { name: "Recent management requests" })).getAllByRole("listitem").map((r) => r.textContent);
+    expect(rows[0]).toMatch(/Update worker.*kim@pve.*refused\. Drain this worker first\./);
+    expect(rows[1]).toMatch(/Read log.*sam@pve.*worker: done/);
+  });
+
+  it("without the helper says so and gives the command with this worker's id and the host key", async () => {
+    await open({ capabilities: caps({ management: "no_helper" }) });
+    expect(screen.getByText("Management isn't available on this worker")).toBeTruthy();
+    expect(screen.getByText(/^To let this device \(your Proxmox host\) restart Ollama, .* on that computer/)).toBeTruthy();
+    expect(screen.getByText("sudo ./install-manage.sh --worker-id w1 --host-key 0123456789abcdef0123456789abcdef")).toBeTruthy();
+    none();
+  });
+
+  it.each([
+    ["an older worker", { capabilities: caps() }, /Install a newer worker on it first/],
+    ["a --user install", { capabilities: caps({ management: "user_install" }) }, /installed with --user.*To manage that computer, install the worker for the whole system/],
+    ["a Mac", { capabilities: caps({ management: "unsupported" }) }, /Only Linux workers can be managed/],
+    ["an offline worker", { online: false }, /You can manage it again when it reconnects/],
+    ["a revoked worker", { online: false, state: "revoked" }, /was revoked and can't connect again/],
+  ] as const)("has its own message and no buttons for %s", async (_, w, text) => {
+    await open(w);
+    expect(screen.getByText(text)).toBeTruthy();
+    none();
+  });
+
+  it("says so when the device is too old to manage workers", async () => {
+    handlers["GET /api/fabric"] = () => overview();
+    handlers["GET /api/fabric/workers/w1"] = () => ({ worker: worker(), leases: [], audit: [] });
+    wrap(<Routes><Route path="/pve/datacenter/workers/:id" element={<WorkerDetailPage />} /></Routes>, "/pve/datacenter/workers/w1");
+    fireEvent.click(await screen.findByRole("tab", { name: "Manage" }));
+    expect(screen.getByText(/runs an older ePaperclip/)).toBeTruthy();
+    none();
+  });
+
+  it("offers no update on a device that isn't a released version", async () => {
+    await open({}, { release: null });
+    expect(screen.getByText("This device's release (Proxmox host)").parentElement!.textContent).toMatch(/Not a released version$/);
+    expect(screen.getByText(/can't tell which worker release belongs to it/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update worker" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("button", { name: "Restart Ollama" }).getAttribute("aria-disabled")).toBeNull();
+  });
+});
 
 describe("adopt a worker", () => {
   it("offers providers honestly, with Tailscale recommended and others marked", async () => {

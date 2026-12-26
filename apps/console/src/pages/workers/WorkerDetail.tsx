@@ -10,11 +10,12 @@ import { ConfirmModal } from "../../ui/Confirm.tsx";
 import { Button, Card, Chip, EmptyState, Field, Input, Notice, PageFrame, PageHeader, SectionTitle, Select, Status, Tabs } from "../../ui/primitives.tsx";
 import { CapabilityFacts, Fact } from "./Hardware.tsx";
 import { HealthPanel } from "./Health.tsx";
+import { ManagePanel } from "./Manage.tsx";
 import { FabricGate } from "./Gate.tsx";
 import { MachineRuns } from "../placements/PlacementViews.tsx";
 import { ago, clock, healthOf, providerLabel } from "./util.ts";
 
-type Tab = "overview" | "health" | "leases" | "activity";
+type Tab = "overview" | "health" | "manage" | "leases" | "activity";
 
 export function WorkerDetailPage() {
   const { id = "" } = useParams();
@@ -33,14 +34,15 @@ function Detail({ id }: { id: string }) {
     const gone = q.error instanceof FabricError && q.error.status === 404;
     return <PageFrame><PageHeader title={gone ? "This worker doesn't exist" : "Worker"} eyebrow={backLink} /><Card><EmptyState icon={<Ban className="h-5 w-5" />} title={gone ? "No worker with this address" : "Couldn't load this worker"} body={gone ? "It may have been removed. Go back to the list to see the workers this device knows." : fabricErrorText(q.error)} action={gone ? undefined : <Button onClick={() => void q.refetch()}>Try again</Button>} /></Card></PageFrame>;
   }
-  const { worker: w, leases, audit } = q.data;
+  const { worker: w, leases, audit, management } = q.data;
   const h = healthOf(w);
   return (
     <PageFrame>
       <PageHeader title={w.name} eyebrow={backLink} subtitle={<span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1"><Status kind={h.kind} label={h.label} /><span className="text-compact text-ink-3">{h.detail}</span></span>} actions={<Actions w={w} backTo={back} />} />
-      <Tabs value={tab} onChange={setTab} className="mb-5" tabs={[{ id: "overview", label: "Overview" }, { id: "health", label: "Health" }, { id: "leases", label: "Leases", count: leases.filter((l) => l.state === "active").length }, { id: "activity", label: "Activity", count: audit.length }]} />
+      <Tabs value={tab} onChange={setTab} className="mb-5" tabs={[{ id: "overview", label: "Overview" }, { id: "health", label: "Health" }, { id: "manage", label: "Manage" }, { id: "leases", label: "Leases", count: leases.filter((l) => l.state === "active").length }, { id: "activity", label: "Activity", count: audit.length }]} />
       {tab === "overview" && <Overview w={w} />}
       {tab === "health" && <HealthPanel w={w} />}
+      {tab === "manage" && <ManagePanel w={w} m={management} />}
       {tab === "leases" && <Leases leases={leases} />}
       {tab === "activity" && <Activity audit={audit} />}
     </PageFrame>

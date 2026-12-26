@@ -47,6 +47,41 @@ A worker's page in the console has a Health tab. Every 15 seconds the worker rea
 
 **Stale** means the worker is connected but no new reading arrived for 45 seconds. It still takes jobs. If it stays stale, look at the worker's log (see Troubleshooting) and restart the worker service; a workspace disk that no longer answers is one possible cause. **Offline** means the connection itself is gone. An older worker shows no readings and stays Online: upgrade it to see its health.
 
+## Manage the machine from the console
+The worker's page has a Manage tab with six actions: restart the worker, restart Ollama, download a model, remove a model, read a log, and update the worker. They need a root helper that you install once on that computer.
+
+**Install it.** The worker must be installed for the whole system (not `--user`), run Linux with systemd, and already be adopted. The Manage tab shows the exact command with both values filled in. In the unpacked worker release, run:
+
+```sh
+sudo ./install-manage.sh --worker-id <worker id> --host-key <host key fingerprint>
+```
+
+Then choose Refresh capabilities. The script compares the fingerprint with the host key on that computer and installs nothing if they differ. It needs `sudo`, `curl` and OpenSSL 3. A worker installed before this version needs a normal upgrade by hand first.
+
+**Remove it.** `sudo ./install-manage.sh --remove`, or `sudo ./install.sh --uninstall`, which also removes the worker. Without the helper the worker still takes jobs.
+
+**What the host can do on the worker with the helper**
+- Restart the ePaperclip Worker service and the Ollama service.
+- Read the last 200 lines of those two services' logs.
+- Download catalogue models that fit the machine, and remove installed ones.
+- Install a newer worker version that the ePaperclip project signed, from the release that matches the host's own version.
+
+**What it can't do through management**
+- Run a command, open a shell, or read or change a file you name.
+- Restart or read the log of any other service, or reboot the computer.
+- Install anything the project didn't sign, an older version, or a file from another address.
+- Install or change Ollama, Tailscale, the helper itself or its sudo rule.
+- Change which organizations may use the worker.
+
+This list is about management. Agents the host sends to the worker still run ordinary commands there as the worker's user, as before.
+
+**Good to know**
+- Drain first: restarts, updates and removing a model wait until nothing runs. Nothing is cancelled for you.
+- An update replaces only the worker's program. If the new version doesn't stay up for 12 seconds, the old one comes back. A release that changes the systemd service itself needs a run of `install.sh` by hand, and a newer helper needs `install-manage.sh` again.
+- The two computers' clocks must agree: requests expire after 2 minutes and may be at most 30 seconds ahead.
+- A lost connection is recorded as "result unknown". Look at the worker before you try again.
+- Log redaction recognizes common kinds of keys and tokens, not every possible secret.
+
 ## Security
 Per-worker Ed25519 identity (`identity.json`, 0600); host key pinned at pairing; revocation is durable and a revoked key can never reconnect; the worker never holds Papercliped, user OAuth or Proxmox credentials; the shell is not sandboxed (it is the service user on your own machine), workspaces separate files, not privileges. Run untrusted agents on a separate worker or user.
 

@@ -10,7 +10,7 @@ const BASE = process.env.BASE ?? "http://127.0.0.1:4199";
 const OUT = process.env.OUT ?? "/project/.work/shots-worker-fabric";
 mkdirSync(OUT, { recursive: true });
 const NOW = Date.now();
-const caps = (o = {}) => ({ os: { name: "Ubuntu", version: "22.04" }, arch: "arm64", hostname: "kpnai", cpu: { model: "Cortex-A78AE", cores: 6 }, memMb: 7620, gpu: { present: true, name: "Orin (nvgpu)", kind: "jetson" }, storage: [{ path: "/workspaces", totalGb: 229, freeGb: 150 }], tools: { git: "2.34.1", node: "22.11.0", pnpm: "10.28.0", python: "3.10.12" }, inference: { runtime: "ollama", url: "http://100.93.29.26:11434", models: [{ name: "qwen2.5-coder:3b" }, { name: "qwen2.5-coder:1.5b" }], maxContext: 4096 }, networks: [{ provider: "tailscale", address: "100.93.29.26" }], workspaceRoot: "/workspaces", ...o });
+const caps = (o = {}) => ({ os: { name: "Ubuntu", version: "22.04" }, arch: "arm64", hostname: "kpnai", cpu: { model: "Cortex-A78AE", cores: 6 }, memMb: 7620, gpu: { present: true, name: "Orin (nvgpu)", kind: "jetson" }, storage: [{ path: "/workspaces", totalGb: 229, freeGb: 150 }], tools: { git: "2.34.1", node: "22.11.0", pnpm: "10.28.0", python: "3.10.12" }, inference: { runtime: "ollama", url: "http://100.93.29.26:11434", models: [{ name: "qwen2.5-coder:3b" }, { name: "qwen2.5-coder:1.5b" }], maxContext: 4096 }, networks: [{ provider: "tailscale", address: "100.93.29.26" }], workspaceRoot: "/workspaces", management: "available", ...o });
 const W = (o = {}) => ({ id: "w1", name: "Orion", state: "adopted", online: true, draining: false, disabled: false, fingerprint: "SHA256:7f3a9c1be2d84a05", version: "0.1.0", lastSeen: NOW, connectedSince: NOW - 3600000, transport: { provider: "tailscale", address: "100.93.29.26" }, companies: null, shellSlots: 3, inferenceSlots: 1, usage: { shellLeases: 2, inferenceRunning: 1, inferenceQueued: 0, loadAvg: 1.5, freeMemMb: 3000 }, capabilities: caps(), ...o });
 const transports = [
   { provider: "tailscale", label: "Tailscale", available: true, recommended: true, address: "100.64.0.1", detail: "Detected on this device. Workers on your tailnet can reach it." },
@@ -19,12 +19,14 @@ const transports = [
 ];
 const pending = [{ id: "p1", name: "jetson-bench", verification: "K7QX-M2PD", fingerprint: "SHA256:aa11bb22cc33dd44", requestedAt: NOW, expiresAt: NOW + 12 * 60000, capabilities: caps({ hostname: "jetson-bench" }), remote: "100.93.29.31" }];
 const HEALTH = { cpu: { pct: 34, tempC: 52.2 }, memory: { totalMb: 7620, usedMb: 4600 }, disk: { totalGb: 229, freeGb: 150 }, gpu: { pct: 7, tempC: 53, memUsedMb: null, memTotalMb: null }, services: { ollama: "running", tailscaled: "failed" }, ollama: { answering: true, version: "0.40.15", loaded: [{ name: "qwen2.5-coder:3b", sizeMb: 2200 }] }, at: NOW - 5000, stale: false };
+const management = (kind) => ({ hostKey: "0123456789abcdef0123456789abcdef", release: "v1.4.0", occupied: null, notIdle: kind === "idle" ? null : "Drain this worker first: 2 leases are still active or stopping, and a model is still answering.", pullable: [{ id: "llama3.2:3b", label: "Llama 3.2 3B", sizeGb: 2 }], records: [{ n: 4, at: NOW - 90000, actor: "sam@pve", action: "manage.restart-ollama", detail: "refused. Drain this worker first." }, { n: 5, at: NOW - 60000, actor: "sam@pve", action: "manage.logs", detail: "ollama: done" }] });
 const state = {};
 function reset(kind) {
   state.kind = kind;
   state.workers = kind === "empty" ? [] : [W(), W({ id: "w2", name: "Workshop NUC", online: false, lastSeen: NOW - 7200000, transport: { provider: "lan", address: "192.168.1.44" }, usage: { shellLeases: 0, inferenceRunning: 0, inferenceQueued: 0, loadAvg: null, freeMemMb: null }, capabilities: caps({ arch: "x64", gpu: { present: false }, inference: null, os: { name: "Debian", version: "12" }, cpu: { model: "Intel N100", cores: 4 }, memMb: 16384 }) }), W({ id: "w3", name: "Old laptop", state: "revoked", online: false, lastSeen: NOW - 86400000 * 5 })];
   if (state.workers[0]) state.workers[0].health = HEALTH;
   state.pending = kind === "full" ? pending : [];
+  if (kind === "nohelper") state.workers[0].capabilities.management = "no_helper";
   state.pairings = [];
   state.arrived = false;
 }
@@ -45,8 +47,9 @@ async function stub(ctx) {
     if (p === "/api/fabric") return state.kind === "missing" ? j({ error: "Not found" }, 404) : j(ov());
     if (p === "/api/fabric/pairings" && req.method() === "POST") { state.pairings = [{ id: "pr1", name: "", createdAt: NOW, expiresAt: NOW + 15 * 60000 }]; return j({ id: "pr1", code: "epw1.eyJ1IjpbIndzOi8vMTAwLjY0LjAuMToz...kXs9v", expiresAt: state.expire ? NOW - 1000 : NOW + 15 * 60000, installCommand: "sudo epaperclip-worker adopt epw1.eyJ1IjpbIndzOi8vMTAwLjY0LjAuMToz...kXs9v" }, 201); }
     const m = p.match(/^\/api\/fabric\/workers\/([^/]+)$/);
-    if (m && req.method() === "GET") { const w = state.workers.find((x) => x.id === m[1]); return w ? j({ worker: w, leases: [{ id: "l1", workerId: w.id, companyId: "c1", agentId: "agent-builder", runId: "run-4821", environmentId: "e1", workspace: "/workspaces/c1/agent-builder/run-4821", state: "active", createdAt: NOW - 120000 }, { id: "l2", workerId: w.id, companyId: "c1", agentId: "agent-reviewer", runId: "run-4790", environmentId: "e1", workspace: "/workspaces/c1/agent-reviewer/run-4790", state: "released", createdAt: NOW - 5400000, releasedAt: NOW - 5000000 }], audit: [{ n: 3, at: NOW - 60000, actor: "sam@pve", action: "worker.drain", workerId: w.id, detail: "draining on" }, { n: 2, at: NOW - 3600000, actor: "system", action: "worker.connected", workerId: w.id }, { n: 1, at: NOW - 86400000, actor: "sam@pve", action: "worker.adopted", workerId: w.id, detail: "via pairing code" }] }) : j({ error: "No such worker" }, 404); }
+    if (m && req.method() === "GET") { const w = state.workers.find((x) => x.id === m[1]); return w ? j({ worker: w, leases: [{ id: "l1", workerId: w.id, companyId: "c1", agentId: "agent-builder", runId: "run-4821", environmentId: "e1", workspace: "/workspaces/c1/agent-builder/run-4821", state: "active", createdAt: NOW - 120000 }, { id: "l2", workerId: w.id, companyId: "c1", agentId: "agent-reviewer", runId: "run-4790", environmentId: "e1", workspace: "/workspaces/c1/agent-reviewer/run-4790", state: "released", createdAt: NOW - 5400000, releasedAt: NOW - 5000000 }], audit: [{ n: 3, at: NOW - 60000, actor: "sam@pve", action: "worker.drain", workerId: w.id, detail: "draining on" }, { n: 2, at: NOW - 3600000, actor: "system", action: "worker.connected", workerId: w.id }, { n: 1, at: NOW - 86400000, actor: "sam@pve", action: "worker.adopted", workerId: w.id, detail: "via pairing code" }], management: management(state.kind) }) : j({ error: "No such worker" }, 404); }
     if (m && req.method() === "PATCH") return j({});
+    if (p.endsWith("/manage") && req.method() === "POST") return j({ text: "2026-12-25T10:00:00+0000 kpnai ollama[812]: Listening on 127.0.0.1:11434 (version 0.40.15)\n".repeat(30) });
     return j({ error: "Not found" }, 404);
   });
 }
@@ -105,6 +108,10 @@ const scenes = [
   { id: "off", kind: "off", url: "/pve/datacenter/workers" },
   { id: "detail", kind: "full", url: "/pve/datacenter/workers/w1" },
   { id: "detail-health", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: "Health" }).click(); } },
+  { id: "detail-manage", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: "Manage" }).click(); } },
+  { id: "detail-manage-log", kind: "idle", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: "Manage" }).click(); await p.getByRole("button", { name: "Read log" }).click(); await p.getByLabel(/^Log of/).waitFor(); } },
+  { id: "detail-manage-no-helper", kind: "nohelper", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: "Manage" }).click(); } },
+  { id: "manage-confirm", kind: "idle", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: "Manage" }).click(); await p.getByRole("button", { name: "Update worker" }).click(); await p.getByRole("dialog").waitFor(); } },
   { id: "detail-leases", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: /Leases/ }).click(); } },
   { id: "detail-activity", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("tab", { name: /Activity/ }).click(); } },
   { id: "revoke-confirm", kind: "full", url: "/pve/datacenter/workers/w1", act: async (p) => { await p.getByRole("button", { name: "Revoke", exact: true }).click(); await p.getByRole("dialog").waitFor(); } },

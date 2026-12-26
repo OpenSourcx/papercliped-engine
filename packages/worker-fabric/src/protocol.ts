@@ -1,3 +1,5 @@
+import type { SignedManageRequest } from "./manage.ts";
+
 /** Messages inside the encrypted channel, and the capability report. */
 
 export interface Capabilities {
@@ -17,6 +19,8 @@ export interface Capabilities {
   workspaceRoot: string;
   /** Who the person chose to execute setup steps: Pin through the helper, or themselves with Pin guiding. */
   setupMode?: "pin" | "self";
+  /** Whether the host can manage this machine (manage.ts), or why not. Workers from before management don't send it. */
+  management?: "available" | "no_helper" | "user_install" | "unsupported";
 }
 
 /** Evidence for one bounded coding fixture, not a claim of general coding competence. */
@@ -68,7 +72,7 @@ const opt = (v: unknown, ok: (v: unknown) => boolean) => v == null || ok(v);
  * sound one, and the scheduler and the console read every worker's report, so a malformed one must never get that far.
  */
 export function validCapabilities(v: unknown): v is Capabilities {
-  if (!isObj(v) || !isStr(v.arch) || !isStr(v.hostname) || !isStr(v.workspaceRoot) || !opt(v.setupMode, isStr)) return false;
+  if (!isObj(v) || !isStr(v.arch) || !isStr(v.hostname) || !isStr(v.workspaceRoot) || !opt(v.setupMode, isStr) || !opt(v.management, isStr)) return false;
   if (!isObj(v.os) || !isStr(v.os.name) || !isStr(v.os.version)) return false;
   if (!isObj(v.cpu) || !isStr(v.cpu.model) || !isNum(v.cpu.cores) || v.cpu.cores < 0) return false;
   if (!isNum(v.memMb) || v.memMb <= 0) return false;
@@ -139,6 +143,7 @@ export type Request =
   | { id: string; op: "cancel"; args: { target: string; owner?: string } }
   | { id: string; op: "caps.refresh"; args: Record<string, never> }
   | { id: string; op: "inference.install"; args: { action: "ollama" | "pull"; model?: string } }
+  | { id: string; op: "manage"; args: SignedManageRequest }
   | { id: string; op: "hello.ok"; args: { workerId: string; name: string; hbMs: number } }
   | { id: string; op: "revoked"; args: Record<string, never> };
 

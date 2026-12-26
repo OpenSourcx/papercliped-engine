@@ -21,6 +21,8 @@ export interface Capabilities {
   inference: { runtime: "ollama"; url: string; models: { name: string; sizeMb?: number }[]; maxContext?: number; qualifications?: { model: string; passed: boolean; testedAt: number }[] } | null;
   networks: { provider: "tailscale" | "lan" | "other"; address: string }[];
   workspaceRoot: string;
+  /** Whether this device can manage the machine, or why not; missing from an older worker. */
+  management?: "available" | "no_helper" | "user_install" | "unsupported";
 }
 export type ServiceState = "running" | "stopped" | "failed";
 /** A worker's latest reading. `null` is a value the worker could not read, except `gpu: null`: there is no GPU. */
@@ -62,6 +64,17 @@ export interface Requirements { arch?: string; tools?: string[]; gpu?: boolean; 
 export interface Transport { provider: "tailscale" | "lan" | "custom"; label: string; available: boolean; recommended?: boolean; address?: string; detail: string }
 export interface EnvView { id: string; companyId: string; name: string; workerId: string | null; requirements: Requirements; agents: string[] }
 export interface AuditEvent { n: number; at: number; actor: string; action: string; workerId?: string; detail?: string }
+export type ManageAction = "restart-worker" | "restart-ollama" | "model-pull" | "model-remove" | "logs" | "update";
+/** What the host allows right now. `occupied` stops everything but logs; `notIdle` stops what would interrupt work. */
+export interface Management {
+  hostKey: string;
+  /** The release tag an update installs from; null when this device isn't a released version. */
+  release: string | null;
+  occupied: string | null;
+  notIdle: string | null;
+  pullable: { id: string; label: string; sizeGb: number }[];
+  records: AuditEvent[];
+}
 export interface PairingView { id: string; name: string; createdAt: number; expiresAt: number; state?: "pending" | "used" | "cancelled" | "expired"; workerId?: string }
 export interface FabricOverview { enabled: boolean; hostKey: { fingerprint: string }; listen: { url: string; port: number }; transports: Transport[]; workers: Worker[]; pending: Pending[]; pairings: PairingView[]; environments: EnvView[] }
 export interface NewPairing { id: string; code: string; expiresAt: number; installCommand: string }
@@ -127,13 +140,14 @@ const ok = () => ({ ok: true as const });
 
 export const fabricApi = {
   overview: () => req<FabricOverview>("GET", "/api/fabric"),
-  worker: (id: string) => req<{ worker: Worker; leases: Lease[]; audit: AuditEvent[] }>("GET", `/api/fabric/workers/${enc(id)}`),
+  worker: (id: string) => req<{ worker: Worker; leases: Lease[]; audit: AuditEvent[]; /** Missing from a device that runs an older version. */ management?: Management }>("GET", `/api/fabric/workers/${enc(id)}`),
   patch: (id: string, patch: WorkerPatch) => req<{ worker?: Worker }>("PATCH", `/api/fabric/workers/${enc(id)}`, patch),
   revoke: (id: string) => req<ReturnType<typeof ok>>("POST", `/api/fabric/workers/${enc(id)}/revoke`, {}),
   remove: (id: string) => req<ReturnType<typeof ok>>("DELETE", `/api/fabric/workers/${enc(id)}`),
   refresh: (id: string) => req<ReturnType<typeof ok>>("POST", `/api/fabric/workers/${enc(id)}/refresh`, {}),
   setup: (id: string) => req<{ setup: WorkerSetup }>("GET", `/api/fabric/workers/${enc(id)}/setup`),
   inference: (id: string, body: { action: "ollama" | "pull"; model?: string }) => req<{ result: InferenceResult }>("POST", `/api/fabric/workers/${enc(id)}/inference`, body),
+  manage: (id: string, body: { action: ManageAction; arg?: string }) => req<{ started?: true; text?: string }>("POST", `/api/fabric/workers/${enc(id)}/manage`, body),
   pair: (spec: { name?: string; companies?: string[] | null; transport?: string }) => req<NewPairing>("POST", "/api/fabric/pairings", spec),
   cancelPairing: (id: string) => req<unknown>("DELETE", `/api/fabric/pairings/${enc(id)}`),
   approve: (id: string, spec: { name?: string; companies?: string[] | null }) => req<{ worker: Worker }>("POST", `/api/fabric/pending/${enc(id)}/approve`, spec),
