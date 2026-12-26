@@ -43,7 +43,7 @@ function Controls({ w, m }: { w: Worker; m: Management }) {
   if (!w.online) return none("This worker is offline", m.occupied ? `${m.occupied} The worker connects again by itself when it is done.` : "You can manage it again when it reconnects.");
   const can = w.capabilities?.management;
   if (can === "unsupported") return none("Management isn't available on this worker", "Only Linux workers can be managed. It still takes jobs.");
-  if (can === "user_install") return none("Management isn't available on this worker", "It was installed with --user, for one account. That account can change the worker's program, so root can't trust it. To manage this machine, install the worker for the whole system. It still takes jobs.");
+  if (can === "user_install") return none("Management isn't available on this worker", "It was installed with --user, for one account. That account can change the worker's program, so root can't trust it. To manage that computer, install the worker for the whole system. It still takes jobs.");
   if (can !== "available") return <NoHelper w={w} m={m} />;
   return (
     <>
@@ -60,7 +60,7 @@ function NoHelper({ w, m }: { w: Worker; m: Management }) {
       <SectionTitle>Management isn't available on this worker</SectionTitle>
       <div className="space-y-3 text-compact text-ink-2">
         <p>{w.capabilities?.management ? "The root helper isn't installed there." : "Its version is too old to be managed. Install a newer worker on it first."} The worker still takes jobs.</p>
-        <p>To let this device restart Ollama, read two service logs and install signed updates on that computer, an administrator runs this there, in the unpacked worker release:</p>
+        <p>To let this device (your Proxmox host) restart Ollama, read two service logs and install signed updates on that computer, an administrator runs this there, in the unpacked worker release:</p>
         <pre tabIndex={0} aria-label="Command that installs the root helper" className="rounded-lg border border-line bg-code p-3 text-xs font-mono whitespace-pre-wrap break-words select-all">sudo ./install-manage.sh --worker-id {w.id} --host-key {m.hostKey}</pre>
         <p>Then choose Refresh capabilities. It needs a worker that was installed for the whole system, not with --user.</p>
       </div>
@@ -88,7 +88,7 @@ function Services({ w, m }: { w: Worker; m: Management }) {
       <SectionTitle>Restart and update</SectionTitle>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 mb-4">
         <Fact label="Worker version" mono>{w.version}</Fact>
-        <Fact label="This device's release" mono={!!m.release}>{m.release ?? "Not a released version"}</Fact>
+        <Fact label="This device's release (Proxmox host)" mono={!!m.release}>{m.release ?? "Not a released version"}</Fact>
       </dl>
       <div className="flex flex-wrap gap-2">{button("restart-worker", why)}{button("restart-ollama", why)}{button("update", noUpdate ?? why)}</div>
       <Reason>{why}</Reason>

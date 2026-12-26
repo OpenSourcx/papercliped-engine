@@ -399,13 +399,14 @@ describe("the Manage tab", () => {
   it("without the helper says so and gives the command with this worker's id and the host key", async () => {
     await open({ capabilities: caps({ management: "no_helper" }) });
     expect(screen.getByText("Management isn't available on this worker")).toBeTruthy();
+    expect(screen.getByText(/^To let this device \(your Proxmox host\) restart Ollama, .* on that computer/)).toBeTruthy();
     expect(screen.getByText("sudo ./install-manage.sh --worker-id w1 --host-key 0123456789abcdef0123456789abcdef")).toBeTruthy();
     none();
   });
 
   it.each([
     ["an older worker", { capabilities: caps() }, /Install a newer worker on it first/],
-    ["a --user install", { capabilities: caps({ management: "user_install" }) }, /installed with --user/],
+    ["a --user install", { capabilities: caps({ management: "user_install" }) }, /installed with --user.*To manage that computer, install the worker for the whole system/],
     ["a Mac", { capabilities: caps({ management: "unsupported" }) }, /Only Linux workers can be managed/],
     ["an offline worker", { online: false }, /You can manage it again when it reconnects/],
     ["a revoked worker", { online: false, state: "revoked" }, /was revoked and can't connect again/],
@@ -426,6 +427,7 @@ describe("the Manage tab", () => {
 
   it("offers no update on a device that isn't a released version", async () => {
     await open({}, { release: null });
+    expect(screen.getByText("This device's release (Proxmox host)").parentElement!.textContent).toMatch(/Not a released version$/);
     expect(screen.getByText(/can't tell which worker release belongs to it/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Update worker" }).getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByRole("button", { name: "Restart Ollama" }).getAttribute("aria-disabled")).toBeNull();
