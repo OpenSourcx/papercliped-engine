@@ -7,8 +7,9 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-# One pnpm download for all stand-in home folders, not 21 MB in each: a small /tmp ran full.
+# On disk: /tmp is often a small memory disk that everything on the machine shares.
+WORK="$(mktemp -d -p "${TMPDIR:-/var/tmp}")"; trap 'rm -rf "$WORK"' EXIT
+# One pnpm download for all stand-in home folders, not 21 MB in each.
 export COREPACK_HOME="$WORK/corepack"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  ok   $1"; }
