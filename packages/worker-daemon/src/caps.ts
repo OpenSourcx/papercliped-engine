@@ -9,7 +9,7 @@ import { readQualifications } from "./qualification.ts";
 
 /** What this machine is and can do. Everything is detected, nothing is assumed; a missing tool is simply absent. */
 
-const sh = (cmd: string, args: string[], ms = 4000) =>
+export const sh = (cmd: string, args: string[], ms = 4000) =>
   new Promise<string | null>((res) => execFile(cmd, args, { env: { ...process.env, PATH: workerPath() }, timeout: ms, maxBuffer: 1 << 20 }, (e, out, err) => res(e ? null : String(out || err).trim())));
 
 const TOOLS: [string, string[]][] = [["git", ["--version"]], ["gh", ["--version"]], ["node", ["--version"]], ["npm", ["--version"]], ["pnpm", ["--version"]], ["python3", ["--version"]], ["uv", ["--version"]], ["docker", ["--version"]], ["make", ["--version"]], ["gcc", ["--version"]], ["cargo", ["--version"]], ["ollama", ["--version"]]];
@@ -58,6 +58,10 @@ async function detectGpu(): Promise<Capabilities["gpu"]> {
   }
   return { present: false };
 }
+
+/** Where Ollama may answer on this machine, the configured address first. */
+export const ollamaAddresses = (configured: string, ts: string | null) =>
+  [configured, process.env.OLLAMA_HOST ? (process.env.OLLAMA_HOST.startsWith("http") ? process.env.OLLAMA_HOST : `http://${process.env.OLLAMA_HOST}`) : "", "http://127.0.0.1:11434", ts ? `http://${ts}:11434` : ""].filter(Boolean);
 
 export interface InferenceProbe { url: string; models: { name: string; sizeMb?: number; digest?: string }[] }
 
@@ -118,8 +122,7 @@ export async function tailscaleIp(): Promise<string | null> {
 
 export async function detectCapabilities(o: { workspaceRoot: string; ollamaUrl: string; maxContext: number | null; setupMode?: "pin" | "self" | null; stateDir?: string }): Promise<Capabilities> {
   const ts = await tailscaleIp();
-  const candidates = [o.ollamaUrl, process.env.OLLAMA_HOST ? (process.env.OLLAMA_HOST.startsWith("http") ? process.env.OLLAMA_HOST : `http://${process.env.OLLAMA_HOST}`) : "", "http://127.0.0.1:11434", ts ? `http://${ts}:11434` : ""].filter(Boolean);
-  const [tools, gpu, inf] = await Promise.all([detectTools(), detectGpu(), probeOllama(candidates)]);
+  const [tools, gpu, inf] = await Promise.all([detectTools(), detectGpu(), probeOllama(ollamaAddresses(o.ollamaUrl, ts))]);
   const storage: Capabilities["storage"] = [];
   for (const p of new Set([existsSync(o.workspaceRoot) ? o.workspaceRoot : "/"])) {
     try { const s = statfsSync(p); storage.push({ path: p, totalGb: Math.round((s.blocks * s.bsize) / 1e9), freeGb: Math.round((s.bavail * s.bsize) / 1e9) }); } catch { /* unreadable */ }

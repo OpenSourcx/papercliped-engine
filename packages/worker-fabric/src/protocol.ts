@@ -42,6 +42,21 @@ export interface Heartbeat {
   inferenceQueued: number;
 }
 
+export type ServiceState = "running" | "stopped" | "failed";
+
+/** A worker's current readings, for display only: nothing schedules on them. `null` is always "could not be read", never zero. */
+export interface Health {
+  /** `pct` covers the time since the previous reading, so the first one has none. */
+  cpu: { pct: number | null; tempC: number | null };
+  memory: { totalMb: number | null; usedMb: number | null };
+  /** The file system that holds the workspace root. */
+  disk: { totalGb: number | null; freeGb: number | null };
+  /** `null` when the machine has no GPU. */
+  gpu: { pct: number | null; tempC: number | null; memUsedMb: number | null; memTotalMb: number | null } | null;
+  services: { ollama: ServiceState | null; tailscaled: ServiceState | null };
+  ollama: { answering: boolean | null; version: string | null; loaded: { name: string; sizeMb: number | null }[] | null };
+}
+
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -72,10 +87,47 @@ export function validLoadedModels(v: unknown): NonNullable<Heartbeat["loadedMode
   return Array.isArray(v) ? v.filter((m) => isObj(m) && isStr(m.name) && isStr(m.digest) && isNum(m.ramMb) && isNum(m.context)).slice(0, 64) : [];
 }
 
+const within = (v: unknown, min: number, max: number) => (isNum(v) && v >= min && v <= max ? v : null);
+const percent = (v: unknown) => within(v, 0, 100);
+const celsius = (v: unknown) => within(v, -50, 200);
+/** A size and a part of it (in use, or free). A part larger than its whole is impossible, and so is an empty whole. */
+const sizes = (total: unknown, part: unknown): [number | null, number | null] => {
+  const t = within(total, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER);
+  return [t, within(part, 0, t ?? Number.MAX_SAFE_INTEGER)];
+};
+const text = (v: unknown, max: number) => (isStr(v) && v ? v.slice(0, max) : null);
+const service = (v: unknown): ServiceState | null => (v === "running" || v === "stopped" || v === "failed" ? v : null);
+
+/**
+ * A new reading from the known fields only, with wrong and impossible values as `null` and text and lists capped, or
+ * `null` when it isn't a reading at all. The worker sends its reading through this and the host does not trust that it did.
+ */
+export function cleanHealth(v: unknown): Health | null {
+  if (!isObj(v)) return null;
+  const group = (k: string) => (isObj(v[k]) ? v[k] : {});
+  const cpu = group("cpu"), memory = group("memory"), disk = group("disk"), gpu = group("gpu"), services = group("services"), ollama = group("ollama");
+  const [totalMb, usedMb] = sizes(memory.totalMb, memory.usedMb);
+  const [totalGb, freeGb] = sizes(disk.totalGb, disk.freeGb);
+  const [memTotalMb, memUsedMb] = sizes(gpu.memTotalMb, gpu.memUsedMb);
+  return {
+    cpu: { pct: percent(cpu.pct), tempC: celsius(cpu.tempC) },
+    memory: { totalMb, usedMb },
+    disk: { totalGb, freeGb },
+    // Only an explicit null says there is no GPU; anything malformed is a GPU that could not be read.
+    gpu: v.gpu === null ? null : { pct: percent(gpu.pct), tempC: celsius(gpu.tempC), memUsedMb, memTotalMb },
+    services: { ollama: service(services.ollama), tailscaled: service(services.tailscaled) },
+    ollama: {
+      answering: typeof ollama.answering === "boolean" ? ollama.answering : null, version: text(ollama.version, 40),
+      loaded: Array.isArray(ollama.loaded) ? ollama.loaded.filter((m) => isObj(m) && isStr(m.name) && m.name).slice(0, 8).map((m) => ({ name: m.name.slice(0, 100), sizeMb: within(m.sizeMb, 0, Number.MAX_SAFE_INTEGER) })) : null,
+    },
+  };
+}
+
 /** worker -> host, unsolicited. */
 export type WorkerEvent =
   | { ev: "caps"; caps: Capabilities; version: string }
   | { ev: "hb"; hb: Heartbeat }
+  | { ev: "health"; health: Health }
   | { ev: "out"; id: string; stream: "stdout" | "stderr"; data: string }
   | { ev: "exit"; id: string; exitCode: number | null; signal: string | null; timedOut: boolean };
 
@@ -103,6 +155,8 @@ export const LIMITS = {
   chunkBytes: 32 * 1024,
   /** Heartbeat interval; the host marks a worker offline after three missed beats. */
   heartbeatMs: 10_000,
+  /** Health reading interval; the host calls a reading stale after three missed ones. */
+  healthMs: 15_000,
   /** How long a pairing code or pending request lives. */
   pairingTtlMs: 15 * 60_000,
   maxPending: 20,

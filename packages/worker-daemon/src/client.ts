@@ -1,4 +1,4 @@
-import { ClientHandshake, decodePairing, orderEndpoints, type Capabilities, type Identity } from "@papercliped-engine/worker-fabric";
+import { ClientHandshake, LIMITS, decodePairing, orderEndpoints, type Capabilities, type Health, type Identity } from "@papercliped-engine/worker-fabric";
 import type { Server } from "node:http";
 import { existsSync } from "node:fs";
 import { connect } from "node:net";
@@ -8,6 +8,7 @@ import { inferenceEnvironment } from "./environment.ts";
 import { codingProfile, contextLimit, workerLimits } from "@papercliped-engine/worker-fabric";
 import { memorySnapshot } from "./memory.ts";
 import { detectCapabilities, modelsChanged, tailscaleIp, vitals, runningModels } from "./caps.ts";
+import { HealthCollector } from "./health.ts";
 import { hasCommand, ollamaInstall } from "./platform.ts";
 import { WorkerFiles, type WorkerConfig } from "./config.ts";
 import { Gate } from "./gate.ts";
@@ -22,6 +23,8 @@ export interface ClientOptions {
   /** Injected in tests. */
   detect?: (c: WorkerConfig) => Promise<Capabilities>;
   vitals?: typeof vitals;
+  health?: () => Promise<Health>;
+  healthMs?: number;
   tailscaleIp?: typeof tailscaleIp;
   WebSocketImpl?: typeof WebSocket;
   backoff?: { minMs: number; maxMs: number };
@@ -46,6 +49,8 @@ export class WorkerClient {
   private gateServer: Server | null = null;
   private gateConfig = "";
   private beating = false;
+  private readonly collector = new HealthCollector();
+  private collecting = false;
   private send: ((v: unknown) => void) | null = null;
   status: Status = { state: "idle" };
   private caps: Capabilities | null = null;
@@ -224,6 +229,8 @@ export class WorkerClient {
               this.o.files.saveConfig(cc);
               this.set({ state: "online", workerId: cc.workerId });
               this.log(`connected as ${cc.workerId}`);
+              void this.reportHealth();
+              this.timers.push(setInterval(() => void this.reportHealth(), this.o.healthMs ?? LIMITS.healthMs));
               await this.announce(cc);
               const hb = Math.max(100, Number(m.hbMs) || 10_000);
               this.timers.push(setInterval(() => this.beat(), hb));
@@ -271,6 +278,20 @@ export class WorkerClient {
     } finally { this.beating = false; }
     // A coding check belongs to one model digest: report again so the host stops trusting the old one.
     if (changed && send && send === this.send) await this.announce(this.o.files.config());
+  }
+
+  /** Apart from `beat`, so a slow or broken source never holds up a heartbeat. */
+  private async reportHealth() {
+    if (this.collecting) return;
+    this.collecting = true;
+    const send = this.send;
+    try {
+      const c = this.o.files.config();
+      const health = await (this.o.health ? this.o.health() : this.collector.collect({ workspaceRoot: c.workspaceRoot, ollamaUrl: c.ollamaUrl, caps: this.caps }));
+      if (send === this.send) send?.({ ev: "health", health });
+    } catch (e) {
+      this.log(`health reading failed: ${(e as Error).message}`);
+    } finally { this.collecting = false; }
   }
 
   private async handle(m: { id: string; op: string; args: Json }, c: WorkerConfig) {
