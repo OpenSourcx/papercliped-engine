@@ -419,6 +419,7 @@ describe("logs", () => {
     ["a pairing code", "adopt epw1.eyJ1IjpbXX0abc", ["epw1.ey"]],
     ["provider keys", "a sk-proj-madeup123456 b ghp_madeup123456 c github_pat_madeup_123456", ["sk-proj", "ghp_made", "github_pat_made"]],
     ["a JWT", "cookie eyJhbGciOi.eyJzdWIiOi.c2lnbmF0", ["eyJhbGciOi", "c2lnbmF0"]],
+    ["a JWT after a dash or underscore", "sb-eyJhbGciOi.eyJzdWIiOi.c2lnbmF0 x_eyJhbGciOj.eyJzdWIiOj.", ["eyJhbGciOi", "c2lnbmF0", "eyJhbGciOj", "eyJzdWIiOj"]],
   ];
   it.each(secrets)("removes %s and keeps the text around it", (_, text, gone) => {
     const out = redactLog(`first ordinary line\n${text}\nlast ordinary line`);
@@ -439,6 +440,19 @@ describe("logs", () => {
     const t0 = Date.now();
     for (const x of ["key", "a", "-----BEGIN PRIVATE KEY-----", "token=\"", "https://", "--key "]) redactLog(x.repeat(262_144 / x.length));
     expect(Date.now() - t0).toBeLessThan(5000);
+  });
+
+  it.each(["eyJaaaaa-", "eyJaaaaa.", "eyJaaaaa_eyJaaaaa.aaaaa-", "a", "a.", "-", " ", "key=", "authorization ", "bearer ", "-----BEGIN ", "-----END ", "a://a:"])("takes a moment at most for the largest answer a worker can send, all %j", (x) => {
+    const t0 = performance.now();
+    redactLog(x.repeat(Math.ceil(4_194_304 / x.length)));
+    redactLog(`${x.repeat(Math.ceil(131_072 / x.length))}\n${x.repeat(Math.ceil(131_000 / x.length))}`);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+
+  it("cuts a log that is far too long at a line, and still removes a key whose start went with it", () => {
+    const out = redactLog(`token=\n${"x".repeat(300_000)}SECRETTAIL\n${B64}\n-----END PRIVATE KEY-----\nlast line\n`);
+    expect(out).toBe("[redacted]\nlast line\n");
+    expect(redactLog("madeup".repeat(60_000))).toBe("");
   });
 
   it("gives the browser redacted text of at most 64 KiB and records none of it", async () => {

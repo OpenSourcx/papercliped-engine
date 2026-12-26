@@ -79,7 +79,11 @@ Status: `proposed` in [ADR 0013](decisions/0013-signed-worker-management.md). It
 That user may start one root-owned script through sudo, with no arguments. The script acts only on a request signed by the host key
 that an administrator pinned as root, naming this worker, at most 2 minutes old and newer than every request before it. It runs
 fixed commands for three actions: restart Ollama, print the last 200 lines of one of two logs, install a worker release. For the
-release it downloads the files itself from this project's GitHub releases and checks them against its own copy of the release key.
+release it downloads the files itself from this project's GitHub releases and checks them against its own copy of the release key,
+one update at a time, so that nothing can swap the files after the check.
+
+Log text is the worker's to choose. The host cuts it to 256 KiB before it looks for secrets, so a hostile worker can't keep the host
+busy. The text passes through the daemon before it is redacted, so an agent on that worker can read a log an administrator asks for.
 
 **What a compromised host service could now do** on a worker with the helper:
 
