@@ -61,7 +61,7 @@ function NoHelper({ w, m }: { w: Worker; m: Management }) {
       <div className="space-y-3 text-compact text-ink-2">
         <p>{w.capabilities?.management ? "The root helper isn't installed there." : "Its version is too old to be managed. Install a newer worker on it first."} The worker still takes jobs.</p>
         <p>To let this device restart Ollama, read two service logs and install signed updates on that computer, an administrator runs this there, in the unpacked worker release:</p>
-        <pre tabIndex={0} aria-label="Command that installs the root helper" className="rounded-lg border border-line bg-code p-3 text-xs font-mono whitespace-pre-wrap break-all select-all">sudo ./install-manage.sh --worker-id {w.id} --host-key {m.hostKey}</pre>
+        <pre tabIndex={0} aria-label="Command that installs the root helper" className="rounded-lg border border-line bg-code p-3 text-xs font-mono whitespace-pre-wrap break-words select-all">sudo ./install-manage.sh --worker-id {w.id} --host-key {m.hostKey}</pre>
         <p>Then choose Refresh capabilities. It needs a worker that was installed for the whole system, not with --user.</p>
       </div>
     </Card>
@@ -132,7 +132,7 @@ function Models({ w, m }: { w: Worker; m: Management }) {
           </div>
         )}
       </div>
-      <Reason>{m.occupied ?? (m.notIdle && installed.length ? `To remove a model: ${m.notIdle}` : null)}</Reason>
+      <Reason>{m.occupied ?? (m.notIdle && installed.length ? `Removing a model has to wait. ${m.notIdle}` : null)}</Reason>
       <p className="mt-3 text-xs text-ink-3">Only catalogue models that fit this worker's memory and disk can be downloaded. A downloaded model still has to pass the coding check before agents can use it for coding.</p>
       {run.data && <Notice tone="good" className="mt-4">{run.variables.action === "model-pull" ? `${run.variables.arg} is downloading. The result appears under Recent requests.` : `${run.variables.arg} was removed.`}</Notice>}
       <Failure error={run.error} />
