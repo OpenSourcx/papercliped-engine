@@ -116,6 +116,8 @@ const NO_MANAGEMENT: Record<string, string> = {
   user_install: "A worker installed with --user can't be managed: root can't trust a program that the worker's own user can change.",
   unsupported: "Only Linux workers can be managed.",
 };
+/** What a person reads while a disruptive action is under way. */
+const UNDER_WAY: Partial<Record<ManageAction, string>> = { "restart-worker": "A worker restart", "restart-ollama": "An Ollama restart", "model-remove": "A model removal", update: "A worker update" };
 /** A disruptive action that isn't over yet. `until` is null while its answer is awaited. */
 interface Hold { action: ManageAction; conn: Conn; until: number | null }
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -603,7 +605,7 @@ export class FabricHub {
     const w = this.worker(id);
     if (!w || w.state !== "adopted") throw new HttpError(404, "not_found", "No such worker.");
     const hold = patch.drain === false && this.held(id);
-    if (hold) throw new HttpError(409, "under_way", `${hold.action} is still under way on this worker. Stop draining when it is done.`);
+    if (hold) throw new HttpError(409, "under_way", `${UNDER_WAY[hold.action]} is still under way. Stop draining when it is done.`);
     const changes: string[] = [];
     this.mutate((s) => {
       const r = s.workers[id]!;
@@ -700,7 +702,7 @@ export class FabricHub {
   /** What keeps every management action except reading logs from starting now, or null. */
   private occupied(id: string): string | null {
     const hold = this.held(id);
-    if (hold) return `${hold.action} is still under way on this worker.`;
+    if (hold) return `${UNDER_WAY[hold.action]} is still under way.`;
     return this.pulls.has(id) ? "A model download is still running on this worker." : null;
   }
 

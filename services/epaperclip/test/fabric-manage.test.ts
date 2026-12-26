@@ -228,19 +228,19 @@ describe("running work", () => {
     s.answer.with = () => new Promise((r) => { finish = r; });
     const running = manage(s, "restart-ollama");
     await until(() => s.helper.length, 3000, "helper called");
-    expect(undrain).toThrow(/restart-ollama is still under way/);
-    await expect(manage(s, "restart-worker")).rejects.toThrow(/restart-ollama is still under way/);
+    expect(undrain).toThrow(/^An Ollama restart is still under way\. Stop draining when it is done\.$/);
+    await expect(manage(s, "restart-worker")).rejects.toThrow(/^An Ollama restart is still under way\.$/);
     finish("");
     await running;
     expect(undrain().draining).toBe(false);
 
     drain(s);
     await manage(s, "restart-worker");
-    expect(undrain).toThrow(/restart-worker is still under way/);
+    expect(undrain).toThrow(/^A worker restart is still under way\./);
     await until(() => s.exits.length, 3000, "worker exits");
     s.w.client.stop();
     await until(() => !s.h.hub.online(s.id), 3000, "offline");
-    expect(undrain).toThrow(/restart-worker is still under way/);
+    expect(undrain).toThrow(/^A worker restart is still under way\./);
     await s.w.client.start();
     await until(() => s.h.hub.online(s.id), 5000, "back");
     expect(undrain().draining).toBe(false);
