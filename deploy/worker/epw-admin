@@ -1,0 +1,100 @@
+#!/bin/bash -p
+# The ePaperclip Worker's root helper. install-manage.sh puts it in place; the worker's user may run it through sudo, with no
+# arguments. Agent commands run as that same user, so being able to start this must achieve nothing: it acts only on a request
+# signed by the host key that root pinned, for this worker, less than two minutes old and never used before.
+#
+# It reads one request from standard input: the signed text (packages/worker-fabric/src/manage.ts) and the signature,
+#   epw1-manage / <worker id> / <time in ms> / <action> / <argument> / <signature, base64url>      one per line
+# and does one of three things: restart Ollama, print the last log lines of one service, or install a signed worker release.
+# No text from the request is ever used as a command, a path or an option, and no file the worker's user can write is read.
+set -uo pipefail
+# Nothing from the caller's environment reaches the programs below.
+while IFS= read -r name; do unset "$name" 2>/dev/null; done < <(compgen -e)
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C
+umask 077
+cd /
+
+DIR=/opt/epaperclip-worker-admin
+PREFIX=/opt/epaperclip-worker
+RELEASES=https://github.com/OpenSourcx/papercliped-engine/releases/download
+VERSION_RE='[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z.]{1,40})?'
+
+refuse() { echo "$*" >&2; exit 1; }
+
+[ $# -eq 0 ] || refuse "The root helper takes no arguments."
+
+# ---- the request
+input="$(head -c 1025; printf x)"; input="${input%x}"
+[ "${#input}" -le 1024 ] || refuse "The request is too large."
+{ read -r label; read -r worker; read -r at; read -r action; read -r arg; read -r sig; } <<<"$input"
+text="$label"$'\n'"$worker"$'\n'"$at"$'\n'"$action"$'\n'"$arg"$'\n'
+[ "$input" = "$text$sig"$'\n' ] && [ "$label" = epw1-manage ] && [[ "$at" =~ ^[1-9][0-9]{12}$ ]] && [[ "$sig" =~ ^[A-Za-z0-9_-]{86}$ ]] || refuse "The request is malformed."
+
+W="$(mktemp -d "$DIR/request.XXXXXX")" || refuse "The root helper can't write to its own folder."
+trap 'rm -rf "$W"' EXIT
+printf '%s' "$text" >"$W/text"
+printf '%s==' "$sig" | tr '_-' '/+' | base64 -d >"$W/sig" 2>/dev/null
+openssl pkeyutl -verify -pubin -inkey "$DIR/host.pem" -rawin -in "$W/text" -sigfile "$W/sig" >/dev/null 2>&1 || refuse "The request isn't signed by the host that root trusts on this worker."
+[ "$worker" = "$(cat "$DIR/worker-id")" ] || refuse "The request is for another worker."
+now="$(date +%s%3N)"
+[ $((now - at)) -le 120000 ] || refuse "The request is older than 2 minutes. Check that both clocks are right."
+[ $((at - now)) -le 30000 ] || refuse "The request's time is in the future. Check that both clocks are right."
+case "$action" in
+  restart-ollama) [ "$arg" = - ] || refuse "Bad argument for this action." ;;
+  logs) [ "$arg" = worker ] || [ "$arg" = ollama ] || refuse "Bad argument for this action." ;;
+  update) [[ "$arg" =~ ^v$VERSION_RE$ ]] || refuse "Bad argument for this action." ;;
+  *) refuse "The root helper doesn't do this action." ;;
+esac
+
+# ---- single use: the newest accepted time is saved, under a lock, before anything happens
+exec 9>>"$DIR/lock" && flock -w 10 9 || refuse "The root helper is busy."
+last="$(cat "$DIR/last" 2>/dev/null)"
+[[ "$last" =~ ^(0|[1-9][0-9]{0,14})$ ]] || refuse "The root helper can't read its record of used requests, so it refuses them."
+[ "$at" -gt "$last" ] || refuse "The request was already used, or a newer one was."
+{ echo "$at" >"$DIR/last.new" && mv -f "$DIR/last.new" "$DIR/last"; } 2>/dev/null || refuse "The root helper can't save its record of used requests, so it refuses them."
+exec 9>&-
+
+# ---- the three actions
+restart_ollama() {
+  timeout 90 systemctl restart ollama.service >/dev/null 2>&1 || refuse "Ollama didn't restart. Look at its log."
+  systemctl is-active --quiet ollama.service || refuse "Ollama didn't come back after the restart. Look at its log."
+}
+
+show_logs() {
+  local unit=epaperclip-worker.service max=262144
+  [ "$arg" = worker ] || unit=ollama.service
+  journalctl -u "$unit" -n 200 --no-pager -o short-iso >"$W/log" 2>/dev/null || refuse "The log couldn't be read."
+  # A cut line could hide the start of a key from the host's redaction, so it goes.
+  if [ "$(wc -c <"$W/log")" -gt "$max" ]; then tail -c "$max" "$W/log" | sed 1d; else cat "$W/log"; fi
+}
+
+fetch() { # <file name> <largest size> <seconds>
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time "$3" "$RELEASES/$arg/$1" 2>/dev/null | head -c $(($2 + 1)) >"$U/$1" && [ "$(wc -c <"$U/$1")" -le "$2" ] \
+    || refuse "Release $arg has no usable $1, or it couldn't be downloaded. Nothing was installed."
+}
+
+update_worker() {
+  local have name U="$DIR/update"
+  have="$(cat "$PREFIX/VERSION" 2>/dev/null)"
+  [[ "$have" =~ ^$VERSION_RE$ ]] || refuse "The installed worker version is unknown, so an update can't be compared with it. Run the installer by hand once."
+  ! systemctl is-active --quiet epaperclip-worker-update.service || refuse "An update is already running."
+  rm -rf "$U"; mkdir "$U" || refuse "The root helper can't write to its own folder."
+  fetch epaperclip-worker.manifest.json 16384 30
+  fetch epaperclip-worker.manifest.sig 1024 30
+  # Only the shape is trusted here: the name is part of what the signature check below covers.
+  name="$(sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' "$U/epaperclip-worker.manifest.json" | head -n 1)"
+  [[ "$name" =~ ^epaperclip-worker-$VERSION_RE\.tar\.gz$ ]] || refuse "The signed manifest isn't for a worker release. Nothing was installed."
+  fetch "$name" 104857600 180
+  . "$DIR/verify-release.sh"
+  epc_verify_release "$U/$name" "$U/epaperclip-worker.manifest.json" "$U/epaperclip-worker.manifest.sig" "$DIR/release-signing.pub" "" "$have" worker || refuse "Not installed: $EPC_VERIFY_ERROR."
+  [ "$EPC_VERIFIED_VERSION" != "$have" ] || refuse "Worker $have is already installed."
+  tar -xzf "$U/$name" -C "$U" --no-same-owner || refuse "The release couldn't be unpacked. Nothing was installed."
+  # In a unit of its own: restarting the worker stops everything in the worker's own group, this script included.
+  systemd-run --quiet --collect --unit=epaperclip-worker-update /bin/bash "$U/epaperclip-worker-$EPC_VERIFIED_VERSION/install.sh" --program-only >/dev/null 2>&1 || refuse "The update couldn't be started."
+}
+
+case "$action" in
+  restart-ollama) restart_ollama ;;
+  logs) show_logs ;;
+  update) update_worker ;;
+esac
