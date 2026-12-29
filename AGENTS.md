@@ -228,7 +228,7 @@ compliance, and it is not a security control — it is the standard a contributi
 ## Software factory
 
 Use the development Node.js LTS version pinned in `.node-version` and pnpm 10.28.0.
-Prefer native TypeScript for new compatible Node-side engineering scripts; static type checking is still mandatory. Preserve the existing release and installed runtime contracts. For a fresh checkout, run
+Prefer native TypeScript for new compatible Node-side engineering scripts; static type checking is still mandatory. Run `pnpm lint` and `pnpm fmt:check` for the migrated tooling scope and extend that scope with each migration. Preserve the existing release and installed runtime contracts. For a fresh checkout, run
 `pnpm install --frozen-lockfile`. The console demo requires no environment file.
 Start the demo for a job on its assigned port with
 `pnpm --filter @papercliped-engine/console dev --port <port> --strictPort`.
