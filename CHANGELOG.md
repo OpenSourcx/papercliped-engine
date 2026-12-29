@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Engineering: adopt pinned Oxlint (type-aware) and Oxfmt for migrated native tooling, and convert the Proxmox API conformance checker to strict TypeScript while retaining its release entry point and failure behavior. Add synthetic success/failure tests.
+
 - Engineering: pin the development and main CI runtime to Node.js 26.15.1 LTS. Move the console design checker and token codemod to native, strictly checked TypeScript, preserving their existing command entry points. Installed runtime and release packaging are unchanged.
 
 - **See how your workers are doing.** A worker's page has a Health tab with its CPU, memory, disk, temperatures, GPU, services and Ollama, and the Workers list says Stale when a connected worker stops sending readings. Workers from before this version keep working and need an update to report health.
