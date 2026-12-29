@@ -277,11 +277,11 @@ Every control on every page is a reference to one component in `src/ui/`, the wa
 1. **Change how something looks everywhere:** edit the token in `src/index.css` (or the presets), then check Warm and Daylight at 1440, 1024 and 390.
 2. **Build or style a component:** tokens only; check the inventory first; add it to the inventory here.
 3. **Run the checks:** `pnpm --filter @papercliped-engine/console check:design typecheck test build`.
-4. **Mechanical rewrites** go through a committed script (`scripts/codemod-tokens.mjs`), never hand edits across many files.
+4. **Mechanical rewrites** go through a committed script (`scripts/codemod-tokens.ts`), never hand edits across many files.
 
 ## Enforcement
 
-`scripts/check-design.mjs` (`pnpm check:design`, and the `design gates` test in the console's test suite) scans `src/**/*.{ts,tsx}` with comments stripped and fails on:
+`scripts/check-design.ts` (`pnpm check:design`, and the `design gates` test in the console's test suite) scans `src/**/*.{ts,tsx}` with comments stripped and fails on:
 
 - **colour:** hex colours, `rgb()`/`hsl()`/`oklch()` literals and Tailwind palette classes (`bg-red-500`, `text-white`)
 - **type:** arbitrary font sizes (`text-[13px]`) and `fontSize` strings
@@ -291,7 +291,7 @@ Every control on every page is a reference to one component in `src/ui/`, the wa
 - **spacing:** arbitrary padding, margin, gap and inset values
 - **control:** a bare `<select>`, `<input type="range">`, `<input type="color">`, or `window.confirm/alert/prompt`
 
-Exceptions are listed by path in the "DESIGN ALLOWLIST" block at the end of `src/index.css`, each with its gates and a reason. Today: the theme presets (the runtime half of the token layer), Appearance's accent swatches (colours the user picks), third-party brand marks, and the files the engine-data work owns this run (`src/data/`, `src/pages/org/`, `OrgDashboard.tsx`, `NewOrg.tsx`, `Connectors.tsx`), which convert with `scripts/codemod-tokens.mjs` once that work merges.
+Exceptions are listed by path in the "DESIGN ALLOWLIST" block at the end of `src/index.css`, each with its gates and a reason. Today: the theme presets (the runtime half of the token layer), Appearance's accent swatches (colours the user picks), third-party brand marks, and the files the engine-data work owns this run (`src/data/`, `src/pages/org/`, `OrgDashboard.tsx`, `NewOrg.tsx`, `Connectors.tsx`), which convert with `scripts/codemod-tokens.ts` once that work merges.
 
 Not gated yet (do by hand): arbitrary layout sizes (`min-w-[640px]`, grid templates), which are content decisions rather than visual values.
 
