@@ -16,10 +16,14 @@ New compatible Node-side engineering scripts should be written in TypeScript, ex
 ```sh
 pnpm install --frozen-lockfile
 pnpm typecheck
+pnpm lint
+pnpm fmt:check
 pnpm test
 pnpm build
 pnpm test:scripts
 ```
+
+Linting and formatting currently cover the migrated native tooling only. Expand their explicit file scope in the root package scripts alongside each migration; do not bulk-format unrelated product code. Run `pnpm fmt` to format that scope. The original release checks still run.
 
 During development, narrow checks to the workspace package under change, for example `pnpm --filter @papercliped-engine/console test`. The provider plugins use their own npm lockfiles: use `npm --prefix plugins/proxmox-sandbox ci` or the equivalent command for `plugins/remote-worker`, followed by their typecheck, test, and build scripts. See [CI](.github/workflows/ci.yml) for the release checks, including Linux installer simulations. Do not use installer simulation results as real-host results.
 
