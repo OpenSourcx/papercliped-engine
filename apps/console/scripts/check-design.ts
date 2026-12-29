@@ -22,7 +22,8 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PALETTE = "red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone";
+const PALETTE =
+  "red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone";
 const UTIL = "bg|text|border|ring|fill|stroke|from|to|via|outline|divide|placeholder|caret|decoration|shadow";
 
 export const GATES = {
@@ -33,16 +34,25 @@ export const GATES = {
     new RegExp(`\\b(?:${UTIL})-(?:white|black|(?:${PALETTE})-\\d{2,3})\\b`, "g"),
   ],
   type: [/\btext-\[[\d.]+(?:px|rem|em|%)?\]/g, /\bfontSize:\s*["'`]/g],
-  motion: [/cubic-bezier\(/g, /["'`][^"'`\n]*\b\d+m?s\b[^"'`\n]*["'`]/g, /\b(?:duration|delay)-\d+\b/g, /\banimate-\[/g],
+  motion: [
+    /cubic-bezier\(/g,
+    /["'`][^"'`\n]*\b\d+m?s\b[^"'`\n]*["'`]/g,
+    /\b(?:duration|delay)-\d+\b/g,
+    /\banimate-\[/g,
+  ],
   layer: [/\bz-\[\d+\]/g, /\bzIndex:\s*\d/g],
   shape: [/\brounded(?:-[a-z]{1,2})?-\[(?!inherit\])[^\]]+\]/g, /\btracking-\[[^\]]+\]/g, /\bleading-\[[^\]]+\]/g],
   control: [/<select\b/g, /\btype=["'](?:range|color)["']/g, /\bwindow\.(?:confirm|alert|prompt)\(/g],
-  spacing: [/(?<![\w-])-?(?:p|px|py|pt|pb|pl|pr|ps|pe|m|mx|my|mt|mb|ml|mr|ms|me|gap|gap-x|gap-y|space-x|space-y|inset|inset-x|inset-y|top|left|right|bottom)-\[[^\]]*\d(?:px|rem)[^\]]*\]/g],
+  spacing: [
+    /(?<![\w-])-?(?:p|px|py|pt|pb|pl|pr|ps|pe|m|mx|my|mt|mb|ml|mr|ms|me|gap|gap-x|gap-y|space-x|space-y|inset|inset-x|inset-y|top|left|right|bottom)-\[[^\]]*\d(?:px|rem)[^\]]*\]/g,
+  ],
 };
 
 /** Removes // and /* *\/ comments so prose like "lab #109" or "200ms" in a comment never counts. Keeps line numbers. */
 export function stripComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|[^:"'`\\])\/\/.*$/gm, (m: string, p: string) => p + " ".repeat(m.length - p.length));
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/(^|[^:"'`\\])\/\/.*$/gm, (m: string, p: string) => p + " ".repeat(m.length - p.length));
 }
 
 export interface DesignAllowlistEntry {
@@ -75,7 +85,13 @@ export function parseAllowlist(css: string): DesignAllowlistEntry[] {
     .flatMap((m) => {
       const [, path, gateList, reason] = m ?? [];
       if (path === undefined || gateList === undefined || reason === undefined) return [];
-      return [{ path, gates: gateList.trim() === "*" ? gateNames.slice() : gateList.split(",").map((g) => g.trim()), reason: reason.trim() }];
+      return [
+        {
+          path,
+          gates: gateList.trim() === "*" ? gateNames.slice() : gateList.split(",").map((g) => g.trim()),
+          reason: reason.trim(),
+        },
+      ];
     });
 }
 
@@ -97,7 +113,8 @@ export function checkDesign(root: string): DesignCheckResult {
       const patterns = GATES[gate];
       if (allow.some((a) => rel.includes(a.path) && a.gates.includes(gate))) continue;
       lines.forEach((line, i) => {
-        for (const re of patterns) for (const m of line.matchAll(re)) out.push({ gate, file: rel, line: i + 1, match: m[0].slice(0, 80) });
+        for (const re of patterns)
+          for (const m of line.matchAll(re)) out.push({ gate, file: rel, line: i + 1, match: m[0].slice(0, 80) });
       });
     }
   }
@@ -108,7 +125,9 @@ export function runDesignCheck(root = resolve(dirname(fileURLToPath(import.meta.
   const { violations, allowlist } = checkDesign(root);
   for (const gate of gateNames) {
     const list = violations.filter((v) => v.gate === gate);
-    console.log(`${list.length ? "FAIL" : "ok  "} ${gate.padEnd(8)} ${list.length} violation${list.length === 1 ? "" : "s"}`);
+    console.log(
+      `${list.length ? "FAIL" : "ok  "} ${gate.padEnd(8)} ${list.length} violation${list.length === 1 ? "" : "s"}`,
+    );
     for (const v of list.slice(0, 40)) console.log(`       ${v.file}:${v.line}  ${v.match}`);
     if (list.length > 40) console.log(`       ... and ${list.length - 40} more`);
   }
