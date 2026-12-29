@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": [
+    "scripts/check-design.ts",
+    "scripts/codemod-tokens.ts",
+    "scripts/native-tooling.node-test.ts"
+  ]
+}
