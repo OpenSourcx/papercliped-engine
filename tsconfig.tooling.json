@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": [
+    "scripts/check-pve-api.ts",
+    "scripts/check-pve-api.node-test.ts",
+    "apps/console/scripts/check-design.ts",
+    "apps/console/scripts/codemod-tokens.ts",
+    "apps/console/scripts/native-tooling.node-test.ts"
+  ]
+}
