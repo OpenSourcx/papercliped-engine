@@ -9,7 +9,9 @@ Start with a small, reviewable change. You do not need a Proxmox host to improve
 
 ## Set up
 
-Use Node.js 22 or newer; [CI](.github/workflows/ci.yml) uses Node 24. Use the pnpm version in [package.json](package.json#L17).
+Use the Node.js LTS version pinned in [.node-version](.node-version) for development and the main CI checks. The existing release and installed-host runtime contracts are unchanged. Use the pnpm version in [package.json](package.json#L17).
+
+New compatible Node-side engineering scripts should be written in TypeScript, executed directly with Node and checked by a strict Node-specific TypeScript configuration. Preserve existing script entry points while migrating callers. Browser builds and packaged customer distributions may still compile or bundle TypeScript. Do not change upstream engines, installer requirements or published interfaces as part of a tooling-only migration.
 
 ```sh
 pnpm install --frozen-lockfile
