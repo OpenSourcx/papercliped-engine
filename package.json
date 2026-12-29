@@ -5,13 +5,23 @@
   "description": "A Proxmox-native system with ePaperclip and Pin built in: one interface to manage your machine, your companies and your agents.",
   "license": "MIT",
   "scripts": {
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r typecheck && tsc -p tsconfig.tooling.json",
     "test": "pnpm -r test",
     "build": "pnpm -r build",
-    "test:scripts": "node --test scripts/*.test.mjs"
+    "test:scripts": "node --test scripts/*.test.mjs scripts/check-pve-api.node-test.ts",
+    "lint": "oxlint --type-aware --tsconfig tsconfig.tooling.json --deny-warnings scripts/check-pve-api.ts scripts/check-pve-api.node-test.ts apps/console/scripts/check-design.ts apps/console/scripts/codemod-tokens.ts apps/console/scripts/native-tooling.node-test.ts",
+    "fmt": "oxfmt scripts/check-pve-api.ts scripts/check-pve-api.node-test.ts apps/console/scripts/check-design.ts apps/console/scripts/codemod-tokens.ts apps/console/scripts/native-tooling.node-test.ts",
+    "fmt:check": "oxfmt --check scripts/check-pve-api.ts scripts/check-pve-api.node-test.ts apps/console/scripts/check-design.ts apps/console/scripts/codemod-tokens.ts apps/console/scripts/native-tooling.node-test.ts"
   },
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@10.28.0"
+  "packageManager": "pnpm@10.28.0",
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "typescript": "^5.9.3"
+  }
 }

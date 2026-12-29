@@ -4,6 +4,8 @@ set -euo pipefail
 
 pnpm install --frozen-lockfile
 pnpm typecheck
+pnpm lint
+pnpm fmt:check
 pnpm test
 pnpm build
 node scripts/check-pve-api.mjs
