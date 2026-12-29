@@ -11,11 +11,31 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TYPE: Readonly<Record<string, string | undefined>> = {
-  "11px": "micro", "12px": "xs", "12.5px": "xs", "13px": "compact", "14px": "sm", "15px": "body", "17px": "lead", "18px": "lg",
-  "20px": "xl", "22px": "title", "26px": "heading", "28px": "display", "30px": "display", "32px": "display", "34px": "hero",
-  "40px": "hero-md", "48px": "hero-lg",
+  "11px": "micro",
+  "12px": "xs",
+  "12.5px": "xs",
+  "13px": "compact",
+  "14px": "sm",
+  "15px": "body",
+  "17px": "lead",
+  "18px": "lg",
+  "20px": "xl",
+  "22px": "title",
+  "26px": "heading",
+  "28px": "display",
+  "30px": "display",
+  "32px": "display",
+  "34px": "hero",
+  "40px": "hero-md",
+  "48px": "hero-lg",
 };
-const Z: Readonly<Record<string, string | undefined>> = { 58: "island", 59: "drawer", 60: "modal", 65: "fullscreen", 70: "popover" };
+const Z: Readonly<Record<string, string | undefined>> = {
+  58: "island",
+  59: "drawer",
+  60: "modal",
+  65: "fullscreen",
+  70: "popover",
+};
 type TokenRule = readonly [RegExp, (match: string, capture: string) => string];
 const RULES: readonly TokenRule[] = [
   [/\btext-\[(\d+(?:\.\d+)?px)\]/g, (m, v) => (TYPE[v] ? `text-${TYPE[v]}` : m)],
